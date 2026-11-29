@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 
 from django.contrib.auth.models import User
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.utils import timezone
 
 from products.models import ProductVariant
@@ -36,96 +36,24 @@ def reduce_stock(variant: ProductVariant, quantity: int, order: Order) -> None:
     variant.save(update_fields=["stock_qty"])
 
 
-BLANK_SHIPPING = {
-    "first_name": "",
-    "last_name": "",
-    "address_line1": "",
-    "address_line2": "",
-    "city": "",
-    "state": "",
-    "postal_code": "",
-}
-
-
-def parse_metadata_items(items_str: str) -> list[tuple[str, int]]:
-    """Parse Stripe metadata "variant_id:qty,variant_id:qty" into pairs, skipping bad entries."""
-    pairs = []
-    for part in (items_str or "").split(","):
-        part = part.strip()
-        if ":" not in part:
-            continue
-        variant_id, qty = part.split(":", 1)
-        try:
-            pairs.append((variant_id.strip(), int(qty.strip())))
-        except ValueError:
-            continue
-    return pairs
-
-
 def cents_to_decimal(amount_cents: int | None) -> Decimal:
     # Divide as Decimals; amount / 100 would go through a float and lose precision.
     return Decimal(amount_cents or 0) / Decimal(100)
 
 
-def create_paid_order(
+def create_pending_order(
     items: Iterable[tuple[str, int]],
     *,
-    email: str,
-    total: Decimal,
+    email: str = "",
     user: User | None = None,
-    stripe_session_id: str = "",
-    stripe_payment_intent_id: str = "",
-    shipping: dict[str, str] | None = None,
 ) -> Order:
-    """Create a paid order and reduce stock, or return the existing order for this payment."""
-    existing = _find_order_for_payment(stripe_session_id, stripe_payment_intent_id)
-    if existing:
-        return existing
-
+    """Save the cart as a pending order before sending the customer to Stripe."""
     items = [(str(variant_id), qty) for variant_id, qty in items if qty > 0]
-    try:
-        return _create_order_and_reduce_stock(
-            items,
-            email=email,
-            total=total,
-            user=user,
-            stripe_session_id=stripe_session_id,
-            stripe_payment_intent_id=stripe_payment_intent_id,
-            shipping=shipping,
-        )
-    except IntegrityError:
-        # Another request created this session's order between our check and insert.
-        # The atomic block rolled back, so stock was not reduced twice.
-        existing = None
-        if stripe_session_id:
-            existing = Order.objects.filter(stripe_session_id=stripe_session_id).first()
-        if existing is None:
-            raise
-        return existing
-
-
-def _create_order_and_reduce_stock(
-    items: list[tuple[str, int]],
-    *,
-    email: str,
-    total: Decimal,
-    user: User | None,
-    stripe_session_id: str,
-    stripe_payment_intent_id: str,
-    shipping: dict[str, str] | None,
-) -> Order:
     with transaction.atomic():
-        variant_map = lock_variants(variant_id for variant_id, _ in items)
-        order = Order.objects.create(
-            stripe_session_id=stripe_session_id or "",
-            stripe_payment_intent_id=stripe_payment_intent_id or "",
-            user=user,
-            email=email or "guest@example.com",
-            total=total,
-            status="paid",
-            paid_at=timezone.now(),
-            **{**BLANK_SHIPPING, **(shipping or {})},
-        )
+        variants = ProductVariant.objects.filter(id__in=[variant_id for variant_id, _ in items])
+        variant_map = {str(v.id): v for v in variants.select_related("product")}
+        order = Order.objects.create(user=user, email=email or "guest@example.com", status="pending")
+        total = Decimal("0")
         for variant_id, qty in items:
             variant = variant_map.get(variant_id)
             if variant is None:
@@ -140,8 +68,70 @@ def _create_order_and_reduce_stock(
                 quantity=qty,
                 price=variant.price,
             )
-            reduce_stock(variant, qty, order)
+            total += variant.price * qty
+        order.total = total
+        order.save(update_fields=["total"])
     return order
+
+
+def mark_order_paid(session: Any) -> Order | None:
+    """Mark the session's pending order paid and reduce stock, once.
+
+    Returns the order (also when it was already paid), or None if the session
+    is unpaid or has no matching order.
+    """
+    session_id = str(_read(session, "id") or "")
+    if _read(session, "payment_status") != "paid":
+        return None
+    order_id = str(_read(_read(session, "metadata"), "order_id") or "").strip()
+    if not order_id.isdigit():
+        logger.warning("Checkout session %s has no valid order_id in metadata", session_id)
+        return None
+
+    with transaction.atomic():
+        # The row lock makes the success page and the webhook take turns,
+        # so stock is only reduced by whichever gets here first.
+        order = Order.objects.select_for_update().filter(pk=int(order_id)).first()
+        if order is None:
+            logger.warning("Checkout session %s points at missing order %s", session_id, order_id)
+            return None
+        if order.stripe_session_id and order.stripe_session_id != session_id:
+            logger.warning("Checkout session %s does not match order %s", session_id, order.id)
+            return None
+        if order.status != "pending":
+            return order
+
+        items = list(order.items.all())
+        variant_map = lock_variants(str(item.variant_id) for item in items if item.variant_id)
+        for item in items:
+            variant = variant_map.get(str(item.variant_id))
+            if variant is not None:
+                reduce_stock(variant, item.quantity, order)
+
+        order.status = "paid"
+        order.paid_at = timezone.now()
+        order.stripe_session_id = session_id
+        order.stripe_payment_intent_id = _payment_intent_id(session)
+        if _read(session, "amount_total") is not None:
+            # What Stripe actually charged is the source of truth.
+            order.total = cents_to_decimal(_read(session, "amount_total"))
+        email = _read(session, "customer_email") or _read(_read(session, "customer_details"), "email")
+        if email:
+            order.email = email
+        user = user_from_session(session)
+        if user and order.user_id is None:
+            order.user = user
+        for field, value in shipping_fields_from_session(session).items():
+            setattr(order, field, value)
+        order.save()
+    return order
+
+
+def _payment_intent_id(session: Any) -> str:
+    payment_intent = _read(session, "payment_intent")
+    if isinstance(payment_intent, str):
+        return payment_intent
+    return str(_read(payment_intent, "id") or "")
 
 
 def user_from_session(session: Any) -> User | None:
@@ -151,16 +141,6 @@ def user_from_session(session: Any) -> User | None:
     if not reference.isdigit():
         return None
     return User.objects.filter(pk=int(reference)).first()
-
-
-def _find_order_for_payment(session_id: str, payment_intent_id: str) -> Order | None:
-    if session_id:
-        order = Order.objects.filter(stripe_session_id=session_id).first()
-        if order:
-            return order
-    if payment_intent_id:
-        return Order.objects.filter(stripe_payment_intent_id=payment_intent_id).first()
-    return None
 
 
 def _read(obj: Any, key: str) -> Any:

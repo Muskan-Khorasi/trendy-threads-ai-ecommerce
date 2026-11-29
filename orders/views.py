@@ -3,84 +3,14 @@ import stripe
 from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import render, redirect
-from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
 from cart.cart import Cart
 from .models import Order
-from .services import (
-    cents_to_decimal,
-    create_paid_order,
-    parse_metadata_items,
-    shipping_fields_from_session,
-    user_from_session,
-)
+from .services import create_pending_order, mark_order_paid
 
 logger = logging.getLogger(__name__)
 stripe.api_key = settings.STRIPE_SECRET_KEY
-
-
-def _metadata_items_from_cart(cart):
-    """Build metadata 'items' string: variant_id:qty,variant_id:qty for webhook order creation."""
-    return ','.join(f"{vid}:{item['quantity']}" for vid, item in cart.cart.items())
-
-
-def _create_order_from_cart(cart, email='', stripe_payment_intent_id='', stripe_session_id='', total=None, user=None):
-    """Create the order from the session cart on the success page, then empty the cart."""
-    if not email and user and user.email:
-        email = user.email
-    create_paid_order(
-        [(variant_id, item['quantity']) for variant_id, item in cart.cart.items()],
-        email=email,
-        total=total if total is not None else cart.get_total_price(),
-        user=user,
-        stripe_session_id=stripe_session_id,
-        stripe_payment_intent_id=stripe_payment_intent_id,
-    )
-    cart.clear()
-
-
-def _create_order_from_checkout_session(session):
-    """
-    Create or update the order from a Stripe Checkout Session (webhook).
-    Works even if the customer closes the tab before reaching the success page.
-    """
-    session_id = session.get('id') or session.id
-    if not session_id:
-        return
-    payment_intent_id = ''
-    if session.get('payment_intent'):
-        payment_intent_id = session['payment_intent'] if isinstance(session['payment_intent'], str) else session['payment_intent'].id
-    shipping = shipping_fields_from_session(session)
-    user = user_from_session(session)
-    # Already have order? Just ensure it's marked paid (in case success page created it first)
-    existing = Order.objects.filter(stripe_session_id=session_id).first()
-    if existing:
-        existing.status = 'paid'
-        existing.paid_at = timezone.now()
-        if payment_intent_id:
-            existing.stripe_payment_intent_id = payment_intent_id
-        if user and existing.user_id is None:
-            existing.user = user
-        # The success page may have created the order first without an address.
-        if shipping and not existing.address_line1:
-            for field, value in shipping.items():
-                setattr(existing, field, value)
-        existing.save()
-        return
-    items = parse_metadata_items((session.get('metadata') or {}).get('items') or '')
-    if not items:
-        return
-    email = session.get('customer_email') or (session.get('customer_details') or {}).get('email') or ''
-    create_paid_order(
-        items,
-        email=email,
-        total=cents_to_decimal(session.get('amount_total')),
-        user=user,
-        stripe_session_id=session_id,
-        stripe_payment_intent_id=payment_intent_id,
-        shipping=shipping,
-    )
 
 
 @require_http_methods(['GET'])
@@ -104,7 +34,7 @@ def create_checkout_session(request):
     """
     Create a Stripe Checkout Session for the current cart and redirect to Stripe.
     User pays on Stripe's hosted page, then is redirected to success/cancel URLs.
-    Order is created reliably via webhook (checkout.session.completed) even if user closes tab.
+    The pending order is marked paid by the webhook (checkout.session.completed) even if user closes tab.
     Uses form POST + redirect (no fetch needed).
     """
     cart = Cart(request)
@@ -122,51 +52,54 @@ def create_checkout_session(request):
     if not line_items:
         return redirect('cart:cart_detail')
     # The webhook has no login session, so send the user id for it to read back.
+    user = request.user if request.user.is_authenticated else None
     user_params = {}
-    if request.user.is_authenticated:
-        user_params['client_reference_id'] = str(request.user.id)
-        if request.user.email:
-            user_params['customer_email'] = request.user.email
+    if user:
+        user_params['client_reference_id'] = str(user.id)
+        if user.email:
+            user_params['customer_email'] = user.email
+    # Stripe metadata values are capped at 500 characters, so save the cart
+    # as a pending order and send only its id.
+    order = create_pending_order(
+        [(variant_id, item['quantity']) for variant_id, item in cart.cart.items()],
+        email=user.email if user else '',
+        user=user,
+    )
     try:
         session = stripe.checkout.Session.create(
             mode='payment',
             line_items=line_items,
-            success_url=f'{domain.rstrip("/")}/orders/success/?session_id={{CHECKOUT_SESSION_ID}}',
-            cancel_url=f'{domain.rstrip("/")}/orders/cancel/',
-            metadata={'items': _metadata_items_from_cart(cart)},
+            success_url=f'{base_url}/orders/success/?session_id={{CHECKOUT_SESSION_ID}}',
+            cancel_url=f'{base_url}/orders/cancel/',
+            metadata={'order_id': str(order.id)},
             shipping_address_collection={'allowed_countries': settings.STRIPE_SHIPPING_COUNTRIES},
             **user_params,
         )
-        return redirect(session.url)
     except stripe.error.StripeError:
+        order.delete()
         return redirect('orders:checkout')
+    order.stripe_session_id = session.id
+    order.save(update_fields=['stripe_session_id'])
+    return redirect(session.url)
 
 
 def checkout_success(request):
     """
     Success page after Stripe Checkout redirects back with ?session_id=.
-    Order confirmation is saved to the database (idempotent: same payment never creates duplicate orders).
+    Marks the pending order paid if the webhook hasn't already (safe to run twice).
     """
     session_id = request.GET.get('session_id')
     cart = Cart(request)
-    user = request.user if request.user.is_authenticated else None
 
     if session_id and settings.STRIPE_SECRET_KEY:
         try:
             session = stripe.checkout.Session.retrieve(session_id)
-            if session.payment_status == 'paid':
-                email = session.get('customer_email') or (session.get('customer_details') or {}).get('email', '') or ''
-                total = cents_to_decimal(session.amount_total)
-                _create_order_from_cart(
-                    cart,
-                    email=email,
-                    stripe_session_id=session_id,
-                    total=total,
-                    user=user,
-                )
+            # mark_order_paid does nothing unless payment_status is "paid".
+            if mark_order_paid(session):
+                cart.clear()
         except stripe.error.StripeError:
             pass
-        order = Order.objects.filter(stripe_session_id=session_id).first()
+        order = Order.objects.filter(stripe_session_id=session_id).exclude(status='pending').first()
         return render(request, 'orders/success.html', {'order': order})
 
     return redirect('products:home')
@@ -200,8 +133,8 @@ def stripe_webhook(request):
     event_id = event.get('id', '')
     if event_type == 'checkout.session.completed':
         session = event['data']['object']
-        _create_order_from_checkout_session(session)
+        mark_order_paid(session)
         logger.info("Stripe webhook processed checkout.session.completed event_id=%s", event_id[:20] if event_id else "")
     # Other events (e.g. payment_intent.succeeded, which Checkout also sends) are ignored:
-    # checkout.session.completed is the only event that creates orders.
+    # checkout.session.completed is the only event that marks orders paid.
     return HttpResponse(status=200)

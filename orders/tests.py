@@ -1,13 +1,13 @@
 from decimal import Decimal
 from unittest.mock import patch
 
+import stripe
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from orders.models import Order
-from orders.services import cents_to_decimal, create_paid_order, parse_metadata_items, reduce_stock
-from orders.views import _create_order_from_checkout_session
+from orders.services import cents_to_decimal, create_pending_order, mark_order_paid, reduce_stock
 from products.models import Brand, Category, Product, ProductVariant
 
 
@@ -34,46 +34,163 @@ def make_variant(size: str, stock_qty: int) -> ProductVariant:
     )
 
 
-def checkout_session(session_id: str, items: str, amount_total: int = 2000) -> FakeStripeObject:
+def make_pending_order(session_id: str, *items: tuple[ProductVariant, int]) -> Order:
+    # What create_checkout_session leaves behind once Stripe has returned a session.
+    order = create_pending_order([(str(variant.id), qty) for variant, qty in items], email="buyer@example.com")
+    order.stripe_session_id = session_id
+    order.save(update_fields=["stripe_session_id"])
+    return order
+
+
+def checkout_session(session_id: str, order: Order, amount_total: int = 2000) -> FakeStripeObject:
     return FakeStripeObject(
         id=session_id,
         payment_intent="pi_test",
         payment_status="paid",
-        metadata={"items": items},
+        metadata={"order_id": str(order.id)},
         customer_email="buyer@example.com",
         amount_total=amount_total,
     )
 
 
-class StockReductionTests(TestCase):
+def webhook_event(session: FakeStripeObject, event_type: str = "checkout.session.completed") -> dict:
+    return {"id": "evt_test", "type": event_type, "data": {"object": session}}
+
+
+@override_settings(STRIPE_SECRET_KEY="sk_test_dummy", STRIPE_SHIPPING_COUNTRIES=["US", "GB", "CA"])
+class CreateCheckoutSessionTests(TestCase):
     def setUp(self):
         self.variant = make_variant("M", stock_qty=5)
+        self.user = User.objects.create_user("shopper", email="shopper@example.com", password="pass12345")
 
-    @override_settings(STRIPE_WEBHOOK_SECRET="whsec_test")
-    @patch("orders.views.stripe.Webhook.construct_event")
-    def test_webhook_order_reduces_stock(self, construct_event):
-        construct_event.return_value = {
-            "id": "evt_test",
-            "type": "checkout.session.completed",
-            "data": {"object": checkout_session("cs_test_1", f"{self.variant.id}:2")},
-        }
-        resp = self.client.post(reverse("orders:stripe_webhook"), data=b"{}", content_type="application/json")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(Order.objects.count(), 1)
+    def start_checkout(self, create, quantity: int = 2):
+        create.return_value = FakeStripeObject(id="cs_created_1", url="https://checkout.stripe.test/pay")
+        self.client.post(reverse("cart:cart_add", args=[self.variant.id]), {"quantity": quantity})
+        resp = self.client.post(reverse("orders:create_checkout_session"))
+        create.assert_called_once()
+        return resp, create.call_args.kwargs
+
+    @patch("orders.views.stripe.checkout.Session.create")
+    def test_creates_pending_order_and_sends_only_order_id(self, create):
+        resp, kwargs = self.start_checkout(create)
+        self.assertRedirects(resp, "https://checkout.stripe.test/pay", fetch_redirect_response=False)
+        order = Order.objects.get()
+        self.assertEqual(order.status, "pending")
+        self.assertIsNone(order.paid_at)
+        self.assertEqual(order.total, Decimal("20.00"))
+        self.assertEqual(order.items.get().quantity, 2)
+        self.assertEqual(kwargs["metadata"], {"order_id": str(order.id)})
+        # Stock only goes down once payment is confirmed.
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock_qty, 5)
+
+    @patch("orders.views.stripe.checkout.Session.create")
+    def test_saves_session_id_on_pending_order(self, create):
+        self.start_checkout(create)
+        self.assertEqual(Order.objects.get().stripe_session_id, "cs_created_1")
+
+    @patch("orders.views.stripe.checkout.Session.create")
+    def test_large_cart_keeps_metadata_under_stripe_limit(self, create):
+        create.return_value = FakeStripeObject(id="cs_big", url="https://checkout.stripe.test/pay")
+        for n in range(60):
+            variant = make_variant(f"X{n}", stock_qty=999)
+            self.client.post(reverse("cart:cart_add", args=[variant.id]), {"quantity": 99})
+        self.client.post(reverse("orders:create_checkout_session"))
+        metadata = create.call_args.kwargs["metadata"]
+        self.assertTrue(all(len(value) <= 500 for value in metadata.values()))
+        self.assertEqual(Order.objects.get().items.count(), 60)
+
+    @patch("orders.views.stripe.checkout.Session.create")
+    def test_stripe_error_removes_pending_order(self, create):
+        create.side_effect = stripe.error.StripeError("down")
+        self.client.post(reverse("cart:cart_add", args=[self.variant.id]), {"quantity": 1})
+        resp = self.client.post(reverse("orders:create_checkout_session"))
+        self.assertRedirects(resp, reverse("orders:checkout"), fetch_redirect_response=False)
+        self.assertEqual(Order.objects.count(), 0)
+
+    @patch("orders.views.stripe.checkout.Session.create")
+    def test_asks_for_shipping_address(self, create):
+        _, kwargs = self.start_checkout(create)
+        self.assertEqual(kwargs["shipping_address_collection"], {"allowed_countries": ["US", "GB", "CA"]})
+
+    @patch("orders.views.stripe.checkout.Session.create")
+    def test_logged_in_user_is_sent_and_linked(self, create):
+        self.client.force_login(self.user)
+        _, kwargs = self.start_checkout(create)
+        self.assertEqual(kwargs["client_reference_id"], str(self.user.id))
+        self.assertEqual(kwargs["customer_email"], "shopper@example.com")
+        order = Order.objects.get()
+        self.assertEqual(order.user, self.user)
+        self.assertEqual(order.email, "shopper@example.com")
+
+    @patch("orders.views.stripe.checkout.Session.create")
+    def test_guest_sends_no_user(self, create):
+        _, kwargs = self.start_checkout(create)
+        self.assertNotIn("client_reference_id", kwargs)
+        self.assertNotIn("customer_email", kwargs)
+        self.assertIsNone(Order.objects.get().user)
+
+
+class MarkOrderPaidTests(TestCase):
+    def setUp(self):
+        self.variant = make_variant("M", stock_qty=5)
+        self.order = make_pending_order("cs_paid_1", (self.variant, 2))
+
+    def test_marks_order_paid_and_reduces_stock(self):
+        order = mark_order_paid(checkout_session("cs_paid_1", self.order, amount_total=1999))
+        self.assertEqual(order.pk, self.order.pk)
+        self.assertEqual(order.status, "paid")
+        self.assertIsNotNone(order.paid_at)
+        self.assertEqual(order.stripe_payment_intent_id, "pi_test")
+        self.assertEqual(order.total.as_tuple(), Decimal("19.99").as_tuple())
         self.variant.refresh_from_db()
         self.assertEqual(self.variant.stock_qty, 3)
 
-    def test_short_stock_still_saves_order_and_logs_warning(self):
+    def test_unpaid_session_leaves_order_pending(self):
+        session = checkout_session("cs_paid_1", self.order)
+        session["payment_status"] = "unpaid"
+        self.assertIsNone(mark_order_paid(session))
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "pending")
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock_qty, 5)
+
+    def test_second_call_does_not_reduce_stock_again(self):
+        session = checkout_session("cs_paid_1", self.order)
+        first = mark_order_paid(session)
+        second = mark_order_paid(session)
+        self.assertEqual(first.pk, second.pk)
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock_qty, 3)
+
+    def test_missing_or_bad_order_id_is_ignored(self):
+        for metadata in [{}, {"order_id": "abc"}, {"order_id": "999999"}]:
+            session = checkout_session("cs_paid_1", self.order)
+            session["metadata"] = metadata
+            with self.assertLogs("orders.services", level="WARNING"):
+                self.assertIsNone(mark_order_paid(session))
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "pending")
+
+    def test_session_for_a_different_order_is_ignored(self):
+        with self.assertLogs("orders.services", level="WARNING"):
+            self.assertIsNone(mark_order_paid(checkout_session("cs_someone_else", self.order)))
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "pending")
+
+    def test_short_stock_still_marks_paid_and_logs_warning(self):
+        order = make_pending_order("cs_paid_2", (self.variant, 8))
         with self.assertLogs("orders.services", level="WARNING") as logs:
-            _create_order_from_checkout_session(checkout_session("cs_test_2", f"{self.variant.id}:8"))
-        self.assertEqual(Order.objects.count(), 1)
+            mark_order_paid(checkout_session("cs_paid_2", order))
+        order.refresh_from_db()
+        self.assertEqual(order.status, "paid")
         self.variant.refresh_from_db()
         self.assertEqual(self.variant.stock_qty, 0)
         self.assertIn("in stock", logs.output[0])
 
-    def test_failure_rolls_back_order_and_stock(self):
+    def test_failure_rolls_back_status_and_stock(self):
         other = make_variant("L", stock_qty=5)
-        items = f"{self.variant.id}:1,{other.id}:1"
+        order = make_pending_order("cs_paid_3", (self.variant, 1), (other, 1))
         calls = []
 
         def reduce_then_fail(variant, quantity, order):
@@ -85,23 +202,66 @@ class StockReductionTests(TestCase):
 
         with patch("orders.services.reduce_stock", side_effect=reduce_then_fail):
             with self.assertRaises(RuntimeError):
-                _create_order_from_checkout_session(checkout_session("cs_test_3", items))
+                mark_order_paid(checkout_session("cs_paid_3", order))
         self.assertEqual(len(calls), 2)
-        self.assertEqual(Order.objects.count(), 0)
+        order.refresh_from_db()
+        self.assertEqual(order.status, "pending")
         self.variant.refresh_from_db()
         other.refresh_from_db()
         self.assertEqual(self.variant.stock_qty, 5)
         self.assertEqual(other.stock_qty, 5)
 
-    @override_settings(STRIPE_SECRET_KEY="sk_test_dummy")
-    @patch("orders.views.stripe.checkout.Session.retrieve")
-    def test_success_page_order_reduces_stock(self, retrieve):
-        retrieve.return_value = checkout_session("cs_test_4", "")
-        self.client.post(reverse("cart:cart_add", args=[self.variant.id]), {"quantity": 3})
-        self.client.get(reverse("orders:checkout_success"), {"session_id": "cs_test_4"})
+
+class CreatePendingOrderTests(TestCase):
+    def test_skips_unknown_variants_and_zero_quantities(self):
+        variant = make_variant("M", stock_qty=5)
+        order = create_pending_order([(str(variant.id), 0), ("999999", 1), (str(variant.id), 3)])
+        self.assertEqual(order.items.get().quantity, 3)
+        self.assertEqual(order.total, Decimal("30.00"))
+        self.assertEqual(order.email, "guest@example.com")
+
+    def test_blank_session_ids_are_allowed_more_than_once(self):
+        # Pending orders have no session id until Stripe returns one.
+        create_pending_order([])
+        create_pending_order([])
+        self.assertEqual(Order.objects.filter(stripe_session_id="").count(), 2)
+
+
+@override_settings(STRIPE_WEBHOOK_SECRET="whsec_test")
+@patch("orders.views.stripe.Webhook.construct_event")
+class WebhookTests(TestCase):
+    def setUp(self):
+        self.variant = make_variant("M", stock_qty=5)
+        self.order = make_pending_order("cs_hook_1", (self.variant, 2))
+
+    def post_webhook(self):
+        return self.client.post(reverse("orders:stripe_webhook"), data=b"{}", content_type="application/json")
+
+    def test_webhook_marks_pending_order_paid(self, construct_event):
+        construct_event.return_value = webhook_event(checkout_session("cs_hook_1", self.order))
+        resp = self.post_webhook()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(Order.objects.count(), 1)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "paid")
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock_qty, 3)
+
+    def test_webhook_twice_reduces_stock_once(self, construct_event):
+        construct_event.return_value = webhook_event(checkout_session("cs_hook_1", self.order))
+        self.post_webhook()
+        self.post_webhook()
         self.assertEqual(Order.objects.count(), 1)
         self.variant.refresh_from_db()
-        self.assertEqual(self.variant.stock_qty, 2)
+        self.assertEqual(self.variant.stock_qty, 3)
+
+    def test_payment_intent_succeeded_does_not_mark_paid(self, construct_event):
+        intent = FakeStripeObject(id="pi_only", amount=1000, metadata={"order_id": str(self.order.id)})
+        construct_event.return_value = webhook_event(intent, "payment_intent.succeeded")
+        resp = self.post_webhook()
+        self.assertEqual(resp.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "pending")
 
 
 ADDRESS = {
@@ -117,8 +277,10 @@ ADDRESS = {
 class ShippingAddressTests(TestCase):
     def setUp(self):
         self.variant = make_variant("S", stock_qty=5)
+        self.order = make_pending_order("cs_ship_1", (self.variant, 1))
 
-    def assert_address_saved(self, order: Order) -> None:
+    def assert_address_saved(self) -> None:
+        order = Order.objects.get(pk=self.order.pk)
         self.assertEqual(order.first_name, "Jane")
         self.assertEqual(order.last_name, "Doe Smith")
         self.assertEqual(order.address_line1, "1 Test Street")
@@ -130,152 +292,99 @@ class ShippingAddressTests(TestCase):
     @override_settings(STRIPE_WEBHOOK_SECRET="whsec_test")
     @patch("orders.views.stripe.Webhook.construct_event")
     def test_webhook_saves_shipping_address(self, construct_event):
-        session = checkout_session("cs_ship_1", f"{self.variant.id}:1")
+        session = checkout_session("cs_ship_1", self.order)
         session["collected_information"] = {
             "shipping_details": {"name": "Jane Doe Smith", "address": ADDRESS},
         }
-        construct_event.return_value = {
-            "id": "evt_ship",
-            "type": "checkout.session.completed",
-            "data": {"object": session},
-        }
+        construct_event.return_value = webhook_event(session)
         resp = self.client.post(reverse("orders:stripe_webhook"), data=b"{}", content_type="application/json")
         self.assertEqual(resp.status_code, 200)
-        self.assert_address_saved(Order.objects.get(stripe_session_id="cs_ship_1"))
+        self.assert_address_saved()
 
-    def test_webhook_reads_older_api_shipping_field(self):
-        session = checkout_session("cs_ship_2", f"{self.variant.id}:1")
+    def test_reads_older_api_shipping_field(self):
+        session = checkout_session("cs_ship_1", self.order)
         session["shipping_details"] = {"name": "Jane Doe Smith", "address": ADDRESS}
-        _create_order_from_checkout_session(session)
-        self.assert_address_saved(Order.objects.get(stripe_session_id="cs_ship_2"))
-
-    def test_webhook_fills_address_on_order_from_success_page(self):
-        Order.objects.create(
-            stripe_session_id="cs_ship_3", email="buyer@example.com", first_name="", last_name="",
-            address_line1="", city="", state="", postal_code="", total=Decimal("10.00"), status="paid",
-        )
-        session = checkout_session("cs_ship_3", f"{self.variant.id}:1")
-        session["collected_information"] = {
-            "shipping_details": {"name": "Jane Doe Smith", "address": ADDRESS},
-        }
-        _create_order_from_checkout_session(session)
-        self.assertEqual(Order.objects.count(), 1)
-        self.assert_address_saved(Order.objects.get(stripe_session_id="cs_ship_3"))
+        mark_order_paid(session)
+        self.assert_address_saved()
 
     def test_session_without_address_leaves_fields_blank(self):
-        _create_order_from_checkout_session(checkout_session("cs_ship_4", f"{self.variant.id}:1"))
-        order = Order.objects.get(stripe_session_id="cs_ship_4")
+        mark_order_paid(checkout_session("cs_ship_1", self.order))
+        order = Order.objects.get(pk=self.order.pk)
         self.assertEqual(order.address_line1, "")
         self.assertEqual(order.first_name, "")
 
-    @override_settings(STRIPE_SECRET_KEY="sk_test_dummy", STRIPE_SHIPPING_COUNTRIES=["US", "GB", "CA"])
-    @patch("orders.views.stripe.checkout.Session.create")
-    def test_checkout_session_asks_for_shipping_address(self, create):
-        create.return_value = FakeStripeObject(url="https://checkout.stripe.test/pay")
-        self.client.post(reverse("cart:cart_add", args=[self.variant.id]), {"quantity": 1})
-        self.client.post(reverse("orders:create_checkout_session"))
-        create.assert_called_once()
-        self.assertEqual(
-            create.call_args.kwargs["shipping_address_collection"],
-            {"allowed_countries": ["US", "GB", "CA"]},
-        )
+
+class WebhookUserLinkTests(TestCase):
+    def setUp(self):
+        self.variant = make_variant("L", stock_qty=5)
+        self.user = User.objects.create_user("shopper", email="shopper@example.com", password="pass12345")
+
+    def test_links_guest_order_to_referenced_user(self):
+        order = make_pending_order("cs_user_1", (self.variant, 1))
+        session = checkout_session("cs_user_1", order)
+        session["client_reference_id"] = str(self.user.id)
+        mark_order_paid(session)
+        self.assertEqual(Order.objects.get(pk=order.pk).user, self.user)
+
+    def test_guest_order_has_no_user(self):
+        order = make_pending_order("cs_user_2", (self.variant, 1))
+        mark_order_paid(checkout_session("cs_user_2", order))
+        self.assertIsNone(Order.objects.get(pk=order.pk).user)
+
+    def test_unknown_or_bad_reference_is_treated_as_guest(self):
+        for session_id, reference in [("cs_user_3", "999999"), ("cs_user_4", "not-a-number")]:
+            order = make_pending_order(session_id, (self.variant, 1))
+            session = checkout_session(session_id, order)
+            session["client_reference_id"] = reference
+            mark_order_paid(session)
+            self.assertIsNone(Order.objects.get(pk=order.pk).user)
 
 
-class CreatePaidOrderTests(TestCase):
+@override_settings(STRIPE_SECRET_KEY="sk_test_dummy")
+@patch("orders.views.stripe.checkout.Session.retrieve")
+class SuccessPageTests(TestCase):
     def setUp(self):
         self.variant = make_variant("M", stock_qty=5)
+        self.client.post(reverse("cart:cart_add", args=[self.variant.id]), {"quantity": 3})
+        self.order = make_pending_order("cs_success_1", (self.variant, 3))
 
-    def test_creates_order_with_items_and_reduces_stock(self):
-        order = create_paid_order(
-            [(str(self.variant.id), 2)], email="buyer@example.com", total=Decimal("20.00"),
-            stripe_session_id="cs_new_1",
-        )
-        self.assertEqual(order.status, "paid")
-        self.assertIsNotNone(order.paid_at)
-        self.assertEqual(order.items.get().quantity, 2)
+    def visit(self):
+        return self.client.get(reverse("orders:checkout_success"), {"session_id": "cs_success_1"})
+
+    def test_paid_session_marks_order_paid_and_clears_cart(self, retrieve):
+        retrieve.return_value = checkout_session("cs_success_1", self.order)
+        resp = self.visit()
+        self.assertContains(resp, f"Order #{self.order.id}")
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "paid")
         self.variant.refresh_from_db()
-        self.assertEqual(self.variant.stock_qty, 3)
+        self.assertEqual(self.variant.stock_qty, 2)
+        self.assertEqual(self.client.session.get("cart") or {}, {})
 
-    def test_same_payment_returns_existing_order(self):
-        first = create_paid_order(
-            [(str(self.variant.id), 1)], email="", total=Decimal("10.00"), stripe_session_id="cs_new_2",
-        )
-        second = create_paid_order(
-            [(str(self.variant.id), 1)], email="", total=Decimal("10.00"), stripe_session_id="cs_new_2",
-        )
-        self.assertEqual(first.pk, second.pk)
-        self.assertEqual(Order.objects.count(), 1)
-        self.variant.refresh_from_db()
-        self.assertEqual(self.variant.stock_qty, 4)
-
-    def test_skips_unknown_variants_and_zero_quantities(self):
-        order = create_paid_order(
-            [(str(self.variant.id), 0), ("999999", 1)], email="", total=Decimal("0.00"),
-            stripe_payment_intent_id="pi_new_3",
-        )
-        self.assertEqual(order.items.count(), 0)
-        self.assertEqual(order.email, "guest@example.com")
+    def test_unpaid_session_leaves_order_pending_and_keeps_cart(self, retrieve):
+        session = checkout_session("cs_success_1", self.order)
+        session["payment_status"] = "unpaid"
+        retrieve.return_value = session
+        resp = self.visit()
+        self.assertNotContains(resp, f"Order #{self.order.id}")
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "pending")
         self.variant.refresh_from_db()
         self.assertEqual(self.variant.stock_qty, 5)
-
-    def test_saves_shipping_fields(self):
-        order = create_paid_order(
-            [(str(self.variant.id), 1)], email="", total=Decimal("10.00"), stripe_session_id="cs_new_4",
-            shipping={"first_name": "Jane", "city": "London", "country": "GB"},
-        )
-        self.assertEqual(order.first_name, "Jane")
-        self.assertEqual(order.city, "London")
-        self.assertEqual(order.country, "GB")
-
-
-class DuplicateOrderTests(TestCase):
-    def setUp(self):
-        self.variant = make_variant("M", stock_qty=5)
+        resp = self.client.get(reverse("orders:checkout"))
+        self.assertEqual(resp.status_code, 200)
 
     @override_settings(STRIPE_WEBHOOK_SECRET="whsec_test")
     @patch("orders.views.stripe.Webhook.construct_event")
-    def test_webhook_twice_with_same_session_creates_one_order(self, construct_event):
-        construct_event.return_value = {
-            "id": "evt_dup",
-            "type": "checkout.session.completed",
-            "data": {"object": checkout_session("cs_dup_1", f"{self.variant.id}:2")},
-        }
-        url = reverse("orders:stripe_webhook")
-        self.client.post(url, data=b"{}", content_type="application/json")
-        self.client.post(url, data=b"{}", content_type="application/json")
-        self.assertEqual(Order.objects.filter(stripe_session_id="cs_dup_1").count(), 1)
+    def test_success_page_then_webhook_reduces_stock_once(self, construct_event, retrieve):
+        session = checkout_session("cs_success_1", self.order)
+        retrieve.return_value = session
+        construct_event.return_value = webhook_event(session)
+        self.visit()
+        self.client.post(reverse("orders:stripe_webhook"), data=b"{}", content_type="application/json")
+        self.assertEqual(Order.objects.count(), 1)
         self.variant.refresh_from_db()
-        self.assertEqual(self.variant.stock_qty, 3)
-
-    def test_race_returns_existing_order_without_reducing_stock_again(self):
-        first = create_paid_order(
-            [(str(self.variant.id), 1)], email="", total=Decimal("10.00"), stripe_session_id="cs_race_1",
-        )
-        # Simulate the success page and webhook both passing the "already exists?" check.
-        with patch("orders.services._find_order_for_payment", return_value=None):
-            second = create_paid_order(
-                [(str(self.variant.id), 1)], email="", total=Decimal("10.00"), stripe_session_id="cs_race_1",
-            )
-        self.assertEqual(first.pk, second.pk)
-        self.assertEqual(Order.objects.filter(stripe_session_id="cs_race_1").count(), 1)
-        self.variant.refresh_from_db()
-        self.assertEqual(self.variant.stock_qty, 4)
-
-    def test_blank_session_ids_are_allowed_more_than_once(self):
-        create_paid_order([], email="", total=Decimal("0.00"), stripe_payment_intent_id="pi_a")
-        create_paid_order([], email="", total=Decimal("0.00"), stripe_payment_intent_id="pi_b")
-        self.assertEqual(Order.objects.filter(stripe_session_id="").count(), 2)
-
-
-class ParseMetadataItemsTests(TestCase):
-    def test_parses_pairs_and_skips_bad_entries(self):
-        self.assertEqual(
-            parse_metadata_items(" 12:2, 7:x ,nocolon, 9 : 1 "),
-            [("12", 2), ("9", 1)],
-        )
-
-    def test_empty_string_gives_empty_list(self):
-        self.assertEqual(parse_metadata_items(""), [])
+        self.assertEqual(self.variant.stock_qty, 2)
 
 
 class MoneyMathsTests(TestCase):
@@ -285,17 +394,6 @@ class MoneyMathsTests(TestCase):
 
     def test_missing_amount_is_zero(self):
         self.assertEqual(cents_to_decimal(None), Decimal("0"))
-
-    def test_webhook_passes_exact_total(self):
-        variant = make_variant("M", stock_qty=5)
-        session = FakeStripeObject(
-            id="cs_money_1", payment_intent="pi_money_1", amount_total=1999,
-            customer_email="buyer@example.com", metadata={"items": f"{variant.id}:1"},
-        )
-        with patch("orders.views.create_paid_order") as mock_create:
-            _create_order_from_checkout_session(session)
-        total = mock_create.call_args.kwargs["total"]
-        self.assertEqual(total.as_tuple(), Decimal("19.99").as_tuple())
 
 
 @override_settings(STRIPE_SECRET_KEY="sk_test_dummy", STRIPE_PUBLISHABLE_KEY="pk_test_dummy")
@@ -326,89 +424,9 @@ class CheckoutPaymentIntentRemovalTests(TestCase):
         resp = self.client.post("/orders/update-payment-intent/", data=b"{}", content_type="application/json")
         self.assertEqual(resp.status_code, 404)
 
-    @override_settings(STRIPE_WEBHOOK_SECRET="whsec_test")
-    @patch("orders.views.stripe.Webhook.construct_event")
-    def test_payment_intent_succeeded_webhook_creates_no_order(self, construct_event):
-        intent = FakeStripeObject(
-            id="pi_only", amount=1000, metadata={"items": f"{self.variant.id}:1", "email": "a@example.com"}
-        )
-        construct_event.return_value = {
-            "id": "evt_pi",
-            "type": "payment_intent.succeeded",
-            "data": {"object": intent},
-        }
-        resp = self.client.post(reverse("orders:stripe_webhook"), data=b"{}", content_type="application/json")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(Order.objects.count(), 0)
-
     @patch("orders.views.stripe.PaymentIntent.retrieve")
     def test_success_page_ignores_payment_intent_param(self, retrieve):
         resp = self.client.get(reverse("orders:checkout_success") + "?payment_intent=pi_123")
         self.assertRedirects(resp, reverse("products:home"), fetch_redirect_response=False)
         retrieve.assert_not_called()
         self.assertEqual(Order.objects.count(), 0)
-
-
-class WebhookUserLinkTests(TestCase):
-    def setUp(self):
-        self.variant = make_variant("L", stock_qty=5)
-        self.user = User.objects.create_user("shopper", email="shopper@example.com", password="pass12345")
-
-    def start_checkout(self, create) -> dict:
-        create.return_value = FakeStripeObject(url="https://checkout.stripe.test/pay")
-        self.client.post(reverse("cart:cart_add", args=[self.variant.id]), {"quantity": 1})
-        self.client.post(reverse("orders:create_checkout_session"))
-        create.assert_called_once()
-        return create.call_args.kwargs
-
-    @override_settings(STRIPE_SECRET_KEY="sk_test_dummy")
-    @patch("orders.views.stripe.checkout.Session.create")
-    def test_checkout_session_sends_logged_in_user(self, create):
-        self.client.force_login(self.user)
-        kwargs = self.start_checkout(create)
-        self.assertEqual(kwargs["client_reference_id"], str(self.user.id))
-        self.assertEqual(kwargs["customer_email"], "shopper@example.com")
-
-    @override_settings(STRIPE_SECRET_KEY="sk_test_dummy")
-    @patch("orders.views.stripe.checkout.Session.create")
-    def test_checkout_session_for_guest_sends_no_user(self, create):
-        kwargs = self.start_checkout(create)
-        self.assertNotIn("client_reference_id", kwargs)
-        self.assertNotIn("customer_email", kwargs)
-
-    @override_settings(STRIPE_WEBHOOK_SECRET="whsec_test")
-    @patch("orders.views.stripe.Webhook.construct_event")
-    def test_webhook_links_order_to_user(self, construct_event):
-        session = checkout_session("cs_user_1", f"{self.variant.id}:1")
-        session["client_reference_id"] = str(self.user.id)
-        construct_event.return_value = {
-            "id": "evt_user",
-            "type": "checkout.session.completed",
-            "data": {"object": session},
-        }
-        resp = self.client.post(reverse("orders:stripe_webhook"), data=b"{}", content_type="application/json")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(Order.objects.get(stripe_session_id="cs_user_1").user, self.user)
-
-    def test_guest_webhook_order_has_no_user(self):
-        _create_order_from_checkout_session(checkout_session("cs_user_2", f"{self.variant.id}:1"))
-        self.assertIsNone(Order.objects.get(stripe_session_id="cs_user_2").user)
-
-    def test_unknown_or_bad_reference_is_treated_as_guest(self):
-        for session_id, reference in [("cs_user_3", "999999"), ("cs_user_4", "not-a-number")]:
-            session = checkout_session(session_id, f"{self.variant.id}:1")
-            session["client_reference_id"] = reference
-            session["payment_intent"] = f"pi_{session_id}"
-            _create_order_from_checkout_session(session)
-            self.assertIsNone(Order.objects.get(stripe_session_id=session_id).user)
-
-    def test_webhook_adds_user_to_order_from_success_page(self):
-        Order.objects.create(
-            stripe_session_id="cs_user_5", email="shopper@example.com", first_name="", last_name="",
-            address_line1="", city="", state="", postal_code="", total=Decimal("10.00"), status="paid",
-        )
-        session = checkout_session("cs_user_5", f"{self.variant.id}:1")
-        session["client_reference_id"] = str(self.user.id)
-        _create_order_from_checkout_session(session)
-        self.assertEqual(Order.objects.count(), 1)
-        self.assertEqual(Order.objects.get(stripe_session_id="cs_user_5").user, self.user)
