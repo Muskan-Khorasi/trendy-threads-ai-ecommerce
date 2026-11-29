@@ -99,9 +99,10 @@ def auth_page(request):
 def profile(request):
     """User profile page with sidebar: My details, Orders, etc."""
     profile_obj, _ = Profile.objects.get_or_create(user=request.user)
+    # Pending orders are checkouts that were never paid, so they aren't real orders yet.
     orders = Order.objects.filter(
         models.Q(user=request.user) | models.Q(email=request.user.email)
-    ).order_by('-created_at')
+    ).exclude(status='pending').order_by('-created_at')
 
     details_form = ProfileDetailsForm(instance=request.user)
     extras_form = ProfileExtrasForm(instance=profile_obj)

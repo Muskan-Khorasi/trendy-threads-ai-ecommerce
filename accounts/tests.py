@@ -1,6 +1,9 @@
 from django.test import TestCase, Client
 from django.urls import reverse
 from django.contrib.auth import get_user_model
+from decimal import Decimal
+
+from orders.models import Order
 
 User = get_user_model()
 
@@ -57,3 +60,14 @@ class LoginRedirectTests(TestCase):
     def test_local_next_still_works(self):
         resp = self._login_with_next(reverse("accounts:profile"))
         self.assertRedirects(resp, reverse("accounts:profile"), fetch_redirect_response=False)
+
+
+class ProfileOrdersTests(TestCase):
+    def test_pending_orders_are_hidden(self):
+        user = User.objects.create_user("buyer", email="buyer@example.com", password="pass12345")
+        paid = Order.objects.create(user=user, email=user.email, total=Decimal("10.00"), status="paid")
+        pending = Order.objects.create(user=user, email=user.email, total=Decimal("10.00"), status="pending")
+        self.client.force_login(user)
+        resp = self.client.get(reverse("accounts:profile"))
+        self.assertContains(resp, f"Order #{paid.id}")
+        self.assertNotContains(resp, f"Order #{pending.id}")
