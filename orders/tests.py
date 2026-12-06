@@ -263,6 +263,43 @@ class WebhookTests(TestCase):
         self.order.refresh_from_db()
         self.assertEqual(self.order.status, "pending")
 
+    def assert_order_untouched(self) -> None:
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "pending")
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock_qty, 5)
+
+    def test_bad_signature_returns_400(self, construct_event):
+        construct_event.side_effect = stripe.error.SignatureVerificationError("bad sig", "t=1,v1=x")
+        with self.assertLogs("orders.views", level="WARNING"):
+            resp = self.post_webhook()
+        self.assertEqual(resp.status_code, 400)
+        self.assert_order_untouched()
+
+    def test_invalid_payload_returns_400(self, construct_event):
+        construct_event.side_effect = ValueError("not json")
+        with self.assertLogs("orders.views", level="WARNING"):
+            resp = self.post_webhook()
+        self.assertEqual(resp.status_code, 400)
+        self.assert_order_untouched()
+
+    @override_settings(STRIPE_WEBHOOK_SECRET="")
+    def test_missing_secret_returns_500_so_stripe_retries(self, construct_event):
+        with self.assertLogs("orders.views", level="ERROR"):
+            resp = self.post_webhook()
+        self.assertEqual(resp.status_code, 500)
+        construct_event.assert_not_called()
+        self.assert_order_untouched()
+
+    def test_unknown_order_id_returns_200_and_creates_nothing(self, construct_event):
+        session = checkout_session("cs_hook_1", self.order)
+        session["metadata"] = {"order_id": "999999"}
+        construct_event.return_value = webhook_event(session)
+        resp = self.post_webhook()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(Order.objects.count(), 1)
+        self.assert_order_untouched()
+
 
 ADDRESS = {
     "line1": "1 Test Street",
