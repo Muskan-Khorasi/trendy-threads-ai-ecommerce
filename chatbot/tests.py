@@ -1,8 +1,11 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from botocore.exceptions import ClientError
 from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+
+from chatbot import services
 
 FAKE_RESULT = {"reply": "Returns are accepted within 30 days.", "sources": ["returns.txt"]}
 
@@ -151,3 +154,89 @@ class ChatRateLimitTests(TestCase):
         client = Client()
         self.assertEqual(self._send(client).status_code, 200)
         self.assertEqual(self._send(client).status_code, 429)
+
+
+# Placeholder values only: they let query_knowledge_base past its "not set up" check.
+FAKE_BEDROCK_SETTINGS = {
+    "BEDROCK_KNOWLEDGE_BASE_ID": "TESTKB123",
+    "AWS_ACCESS_KEY_ID": "test-access-key",
+    "AWS_SECRET_ACCESS_KEY": "test-secret-key",
+    "AWS_REGION": "us-east-1",
+    "BEDROCK_MODEL_ARN": "arn:aws:bedrock:us-east-1::foundation-model/test-model",
+}
+
+
+@override_settings(**FAKE_BEDROCK_SETTINGS)
+@patch("chatbot.services.get_bedrock_agent_client")
+class QueryKnowledgeBaseTests(TestCase):
+    def _fake_client(self, mock_get_client, response: dict) -> MagicMock:
+        client = MagicMock()
+        client.retrieve_and_generate.return_value = response
+        mock_get_client.return_value = client
+        return client
+
+    def test_normal_answer_returns_reply_and_sources(self, mock_get_client):
+        response = {
+            "output": {"text": "  You can return unworn items within 30 days.  "},
+            "citations": [
+                {
+                    "retrievedReferences": [
+                        {"metadata": {"fileName": "returns_policy.txt"}},
+                        {"location": {"s3Location": {"uri": "s3://kb-bucket/policies/shipping.txt"}}},
+                    ]
+                },
+                # Same document cited twice should only be listed once.
+                {"retrievedReferences": [{"metadata": {"fileName": "returns_policy.txt"}}]},
+            ],
+        }
+        client = self._fake_client(mock_get_client, response)
+
+        result = services.query_knowledge_base("Can I return a jacket?")
+
+        self.assertEqual(result["reply"], "You can return unworn items within 30 days.")
+        self.assertEqual(result["sources"], ["returns_policy.txt", "shipping.txt"])
+        kwargs = client.retrieve_and_generate.call_args.kwargs
+        self.assertEqual(kwargs["input"], {"text": "Can I return a jacket?"})
+        kb_config = kwargs["retrieveAndGenerateConfiguration"]["knowledgeBaseConfiguration"]
+        self.assertEqual(kb_config["knowledgeBaseId"], "TESTKB123")
+        self.assertEqual(kb_config["modelArn"], FAKE_BEDROCK_SETTINGS["BEDROCK_MODEL_ARN"])
+
+    def test_empty_answer_returns_no_info_reply(self, mock_get_client):
+        self._fake_client(mock_get_client, {"output": {"text": "   "}, "citations": []})
+
+        result = services.query_knowledge_base("What is my order number?")
+
+        self.assertIn(result["reply"], services._NO_INFO_REPLIES)
+        self.assertEqual(result["sources"], [])
+
+    def test_bedrock_error_returns_fallback_reply(self, mock_get_client):
+        client = MagicMock()
+        client.retrieve_and_generate.side_effect = ClientError(
+            {"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}},
+            "RetrieveAndGenerate",
+        )
+        mock_get_client.return_value = client
+
+        with self.assertLogs("chatbot.services", level="WARNING") as logs:
+            result = services.query_knowledge_base("Do you ship to Canada?")
+
+        self.assertIn(result["reply"], services._ERROR_REPLIES)
+        self.assertEqual(result["sources"], [])
+        self.assertIn("ClientError", logs.output[0])
+
+    def test_long_query_is_cut_before_sending(self, mock_get_client):
+        client = self._fake_client(mock_get_client, {"output": {"text": "Yes."}, "citations": []})
+
+        services.query_chat("a" * 1500)
+
+        sent_text = client.retrieve_and_generate.call_args.kwargs["input"]["text"]
+        self.assertEqual(len(sent_text), services.MAX_QUERY_LENGTH)
+        self.assertEqual(services.MAX_QUERY_LENGTH, 1000)
+
+    @override_settings(BEDROCK_KNOWLEDGE_BASE_ID="")
+    def test_missing_config_does_not_call_bedrock(self, mock_get_client):
+        result = services.query_knowledge_base("Do you ship to Canada?")
+
+        mock_get_client.assert_not_called()
+        self.assertIn("isn't fully set up", result["reply"])
+        self.assertEqual(result["sources"], [])
