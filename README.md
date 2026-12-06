@@ -1,5 +1,7 @@
 # Trendy Threads Ecommerce Site
 
+[![Tests](https://github.com/Muskan-Khorasi/trendy-threads-ai-ecommerce/actions/workflows/tests.yml/badge.svg)](https://github.com/Muskan-Khorasi/trendy-threads-ai-ecommerce/actions/workflows/tests.yml)
+
 A complete Django-based fashion ecommerce site with Stripe payments and AWS Bedrock RAG chatbot support.
 
 ## Tech Stack
