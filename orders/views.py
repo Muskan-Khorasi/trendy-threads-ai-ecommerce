@@ -116,8 +116,9 @@ def stripe_webhook(request):
     payload = request.body
     sig_header = request.META.get('HTTP_STRIPE_SIGNATURE', '')
     if not settings.STRIPE_WEBHOOK_SECRET:
-        logger.warning("Stripe webhook received but STRIPE_WEBHOOK_SECRET not configured")
-        return HttpResponse(status=200)
+        # 500 (not 200) so Stripe keeps retrying and the event isn't lost once the secret is set.
+        logger.error("Stripe webhook received but STRIPE_WEBHOOK_SECRET not configured")
+        return HttpResponse(status=500)
     try:
         event = stripe.Webhook.construct_event(
             payload, sig_header, settings.STRIPE_WEBHOOK_SECRET
