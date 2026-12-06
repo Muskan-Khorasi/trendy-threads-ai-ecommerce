@@ -250,8 +250,18 @@ See `data/README.md` for detailed information about the seed data structure.
 ## Running Tests
 
 ```bash
-python manage.py test accounts cart orders chatbot
+python manage.py test accounts cart orders chatbot products config
 ```
+
+To see test coverage, install the dev requirements and run the suite under `coverage`:
+
+```bash
+pip install -r requirements-dev.txt
+coverage run manage.py test accounts cart orders chatbot products config
+coverage report
+```
+
+CI runs the same commands and prints the coverage summary in the job log.
 
 Tests cover authentication flows (including open redirect prevention), cart validation, checkout redirects, and chatbot input handling.
 
