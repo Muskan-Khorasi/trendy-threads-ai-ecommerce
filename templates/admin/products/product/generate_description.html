@@ -1,0 +1,58 @@
+{% extends "admin/base_site.html" %}
+{% load i18n admin_urls %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <style>
+    .description-compare { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 16px; }
+    .description-compare > div { flex: 1 1 320px; min-width: 0; }
+    .description-compare textarea { width: 100%; box-sizing: border-box; }
+    .description-current { white-space: pre-wrap; padding: 8px; border: 1px solid var(--hairline-color); min-height: 120px; }
+  </style>
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">{% translate 'Home' %}</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+  &rsaquo; <a href="{{ change_url }}">{{ original|truncatewords:"18" }}</a>
+  &rsaquo; Generate description
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main">
+  <p>Draft written by Amazon Nova Micro from the product's details. Check it, edit it if needed, then save. Nothing is saved until you click "Use this".</p>
+
+  {% if error %}
+    <ul class="messagelist"><li class="error">{{ error }} Nothing was saved.</li></ul>
+  {% endif %}
+
+  <div class="description-compare">
+    <div>
+      <h2>Current description</h2>
+      <div class="description-current">{{ original.description|default:"(empty)" }}</div>
+    </div>
+    <div>
+      <h2>Draft</h2>
+      {% if draft %}
+        <form method="post">
+          {% csrf_token %}
+          <textarea name="description" rows="10" aria-label="Draft description">{{ draft }}</textarea>
+          <div class="submit-row">
+            {% if can_save %}<input type="submit" class="default" value="Use this">{% endif %}
+            <a href="{{ change_url }}" class="closelink">Cancel</a>
+          </div>
+        </form>
+      {% else %}
+        <p>No draft available.</p>
+        <div class="submit-row">
+          <a href="{{ request.path }}" class="button">Try again</a>
+          <a href="{{ change_url }}" class="closelink">Cancel</a>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -210,6 +210,7 @@ Copy the `whsec_...` signing secret from the Stripe CLI output into `.env` as `S
 | Feature | Action | Resource |
 |---|---|---|
 | Smart search (embeddings) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.titan-embed-text-v2:0` |
+| Admin description drafts (Converse API) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.nova-micro-v1:0` (plus the inference profile ARN if `BEDROCK_TEXT_MODEL_ID` is set to `us.amazon.nova-micro-v1:0`) |
 | Chatbot eval judge (`eval_chatbot --judge`) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.nova-micro-v1:0` (if you use the `us.amazon.nova-micro-v1:0` inference profile, also its ARN `arn:aws:bedrock:<region>:<account-id>:inference-profile/us.amazon.nova-micro-v1:0`) |
 
 ## How semantic search works
