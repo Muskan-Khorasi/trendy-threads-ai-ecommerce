@@ -324,3 +324,96 @@ class PlaceholderScriptTests(TestCase):
         self.assertEqual(self.real_photo.read_bytes(), b"real photo bytes")
         self.assertTrue((self.out_dir / "missing-photo_1.jpg").exists())
         self.assertIn("Created 1 placeholder image(s), skipped 1 existing", out.getvalue())
+
+
+def converse_reply(text: str) -> dict:
+    return {"output": {"message": {"role": "assistant", "content": [{"text": text}]}}}
+
+
+@override_settings(BEDROCK_TEXT_MODEL_ID="amazon.nova-micro-v1:0")
+class GenerateDescriptionTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        user_model = get_user_model()
+        self.staff = user_model.objects.create_superuser("admin", "admin@example.com", "pass12345")
+        self.customer = user_model.objects.create_user("shopper", "shopper@example.com", "pass12345")
+        self.product = make_product("Trench Coat", "Old description.", colour="Camel")
+        self.url = reverse("admin:products_product_generate_description", args=[self.product.pk])
+        patcher = patch("products.descriptions.get_bedrock_runtime_client")
+        self.client_factory = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.bedrock = self.client_factory.return_value
+
+    def test_prompt_lists_facts_and_leaves_out_blank_material(self):
+        from products.descriptions import build_description_prompt
+
+        prompt = build_description_prompt(self.product)
+
+        self.assertIn("Name: Trench Coat", prompt)
+        self.assertIn("Brand: Northfield", prompt)
+        self.assertIn("Colours: Camel", prompt)
+        self.assertIn("Sizes: M", prompt)
+        self.assertNotIn("Material:", prompt)
+        self.assertNotIn("49.00", prompt)
+
+    def test_staff_user_sees_the_draft_and_nothing_is_saved_yet(self):
+        self.bedrock.converse.return_value = converse_reply("A smart camel trench coat.")
+        self.client.force_login(self.staff)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "A smart camel trench coat.")
+        self.assertContains(response, "Old description.")
+        call = self.bedrock.converse.call_args.kwargs
+        self.assertEqual(call["modelId"], "amazon.nova-micro-v1:0")
+        self.assertIn("Trench Coat", call["messages"][0]["content"][0]["text"])
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.description, "Old description.")
+
+    def test_non_staff_user_is_sent_to_login(self):
+        self.client.force_login(self.customer)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("admin:login"), response["Location"])
+        self.bedrock.converse.assert_not_called()
+
+    def test_use_this_saves_the_edited_text(self):
+        self.client.force_login(self.staff)
+
+        response = self.client.post(self.url, {"description": "  Edited draft text.  "})
+
+        self.assertRedirects(response, reverse("admin:products_product_change", args=[self.product.pk]))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.description, "Edited draft text.")
+        self.bedrock.converse.assert_not_called()
+
+    def test_empty_post_saves_nothing(self):
+        self.client.force_login(self.staff)
+
+        self.client.post(self.url, {"description": "   "})
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.description, "Old description.")
+
+    def test_bedrock_error_shows_message_and_saves_nothing(self):
+        self.bedrock.converse.side_effect = client_error()
+        self.client.force_login(self.staff)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Amazon Bedrock could not write a draft (ClientError).")
+        self.assertNotContains(response, 'value="Use this"')
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.description, "Old description.")
+
+    def test_change_form_links_to_generate_page(self):
+        self.client.force_login(self.staff)
+
+        response = self.client.get(reverse("admin:products_product_change", args=[self.product.pk]))
+
+        self.assertContains(response, self.url)
