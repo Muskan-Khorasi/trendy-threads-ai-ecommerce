@@ -4,7 +4,7 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.db.models import Case, IntegerField, Max, Min, Q, QuerySet, Value, When
 from django.views.generic import ListView, DetailView
 from django.views.decorators.http import require_POST
-from .embeddings import SemanticSearchError, semantic_search
+from .embeddings import SemanticSearchError, semantic_search, similar_products
 from .models import Brand, Category, Product, ProductVariant
 
 logger = logging.getLogger(__name__)
@@ -145,6 +145,12 @@ class ProductDetailView(DetailView):
         context['images'] = product.images.all().order_by('sort_order')
         context['available_sizes'] = product.get_available_sizes()
         context['available_colors'] = product.get_available_colors()
+        # Recommendations are a nice-to-have; a bad stored vector must not break the product page.
+        try:
+            context['similar_products'] = similar_products(product)
+        except Exception:
+            logger.exception("Could not load similar products for product %s", product.id)
+            context['similar_products'] = []
         return context
 
 

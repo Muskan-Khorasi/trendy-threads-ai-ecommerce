@@ -122,6 +122,26 @@
   </div>
 </div>
 
+{% if similar_products %}
+<h2 class="section-title mt-5">You might also like</h2>
+<div class="row g-3 product-grid-reveal">
+  {% for product in similar_products %}
+  <div class="col-6 col-md-3">
+    <a href="{% url 'products:product_detail' slug=product.slug %}" class="text-decoration-none text-dark" hx-boost="false">
+      <div class="card card-hover h-100 overflow-hidden">
+        <div class="product-img-wrap">{% include "products/_product_image_placeholder.html" with product=product image=product.images.first only %}</div>
+        <div class="card-body py-2">
+          <p class="small text-uppercase text-muted mb-0">{{ product.category.name }}</p>
+          <h3 class="h6 fw-medium mb-1">{{ product.name }}</h3>
+          <p class="fw-semibold mb-0" style="color: var(--text);">${{ product.get_min_price }}</p>
+        </div>
+      </div>
+    </a>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
 <!-- Size chart popup -->
 <div class="modal fade" id="sizeChartModal" tabindex="-1" aria-labelledby="sizeChartModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">

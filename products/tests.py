@@ -214,6 +214,77 @@ class BuildEmbeddingsCommandTests(TestCase):
             self.run_command()
 
 
+@override_settings(**AWS_SETTINGS)
+class SimilarProductsTests(TestCase):
+    def setUp(self):
+        self.trench = make_product("Trench Coat")
+        self.puffer = make_product("Puffer Vest")
+        self.blazer = make_product("Wool Blazer")
+        self.linen = make_product("Linen Shirt")
+        store_embedding(self.trench, WARM)
+        store_embedding(self.puffer, [0.8, 0.6, 0.0])
+        store_embedding(self.blazer, [0.6, 0.0, 0.8])
+        store_embedding(self.linen, SUMMER)
+
+    @patch("products.embeddings.embed_text")
+    def test_closest_product_comes_first_without_calling_bedrock(self, embed):
+        results = embeddings.similar_products(self.trench)
+        self.assertEqual(results, [self.puffer, self.blazer, self.linen])
+        embed.assert_not_called()
+
+    def test_product_itself_is_never_shown(self):
+        self.assertNotIn(self.trench, embeddings.similar_products(self.trench))
+
+    def test_limit_is_respected(self):
+        self.assertEqual(embeddings.similar_products(self.trench, limit=1), [self.puffer])
+
+    def test_out_of_stock_products_are_skipped(self):
+        self.puffer.variants.update(stock_qty=0)
+        self.assertEqual(embeddings.similar_products(self.trench), [self.blazer, self.linen])
+
+    def test_embeddings_from_another_model_are_ignored(self):
+        ProductEmbedding.objects.filter(product=self.puffer).update(model_id="old-model")
+        self.assertNotIn(self.puffer, embeddings.similar_products(self.trench))
+
+    def test_product_without_embedding_gives_empty_list(self):
+        ProductEmbedding.objects.filter(product=self.trench).delete()
+        self.assertEqual(embeddings.similar_products(self.trench), [])
+
+
+@override_settings(**AWS_SETTINGS)
+class ProductDetailSimilarProductsTests(TestCase):
+    def setUp(self):
+        self.trench = make_product("Trench Coat")
+        self.puffer = make_product("Puffer Vest")
+        store_embedding(self.trench, WARM)
+        store_embedding(self.puffer, [0.8, 0.6, 0.0])
+
+    def get_detail(self, product: Product):
+        return self.client.get(reverse("products:product_detail", kwargs={"slug": product.slug}))
+
+    @patch("products.embeddings.embed_text")
+    def test_page_shows_similar_products(self, embed):
+        response = self.get_detail(self.trench)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["similar_products"], [self.puffer])
+        self.assertContains(response, "You might also like")
+        embed.assert_not_called()
+
+    def test_section_hidden_when_product_has_no_embedding(self):
+        ProductEmbedding.objects.filter(product=self.trench).delete()
+        response = self.get_detail(self.trench)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["similar_products"], [])
+        self.assertNotContains(response, "You might also like")
+
+    @patch("products.views.similar_products", side_effect=RuntimeError("bad vector"))
+    def test_unexpected_error_still_renders_page(self, _similar):
+        with self.assertLogs("products.views", level="ERROR"):
+            response = self.get_detail(self.trench)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "You might also like")
+
+
 def load_placeholder_script():
     import importlib.util
     from pathlib import Path

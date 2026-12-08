@@ -133,3 +133,28 @@ def semantic_search(query: str, limit: int = 12, min_score: float | None = None)
 
     products = Product.objects.select_related("brand", "category").in_bulk(top_ids)
     return [products[pid] for pid in top_ids if pid in products]
+
+
+def similar_products(product: Product, limit: int = 4) -> list[Product]:
+    """In-stock products closest to this one, best first. Uses stored vectors only, no Bedrock call."""
+    model_id = settings.BEDROCK_EMBEDDING_MODEL_ID
+    own_vector = (
+        ProductEmbedding.objects.filter(product=product, model_id=model_id)
+        .values_list("vector", flat=True)
+        .first()
+    )
+    if not own_vector:
+        return []
+
+    in_stock_ids = ProductVariant.objects.filter(stock_qty__gt=0).values("product_id")
+    others = (
+        ProductEmbedding.objects.filter(model_id=model_id, product_id__in=in_stock_ids)
+        .exclude(product=product)
+        .values_list("product_id", "vector")
+    )
+    scored = [(cosine_similarity(own_vector, vector), product_id) for product_id, vector in others]
+    scored.sort(reverse=True)
+    top_ids = [product_id for _, product_id in scored[:limit]]
+
+    products = Product.objects.select_related("brand", "category").in_bulk(top_ids)
+    return [products[pid] for pid in top_ids if pid in products]
