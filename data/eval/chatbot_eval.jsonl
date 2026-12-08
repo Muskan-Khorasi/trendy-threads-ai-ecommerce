@@ -1,0 +1,30 @@
+{"id": "returns-01", "question": "How long do I have to return an item?", "must_include": ["30 days"], "must_not_include": [], "expected_source": ["returns_refunds_policy.txt", "faq.txt"], "answerable": true}
+{"id": "returns-02", "question": "What condition do items need to be in for a return?", "must_include": ["unworn", "tags"], "must_not_include": [], "expected_source": ["returns_refunds_policy.txt"], "answerable": true}
+{"id": "refunds-01", "question": "How long does a refund take once you receive my return?", "must_include": ["5 business days"], "must_not_include": [], "expected_source": ["returns_refunds_policy.txt", "faq.txt"], "answerable": true}
+{"id": "refunds-02", "question": "Where will my refund be paid to?", "must_include": ["original payment method"], "must_not_include": [], "expected_source": ["returns_refunds_policy.txt"], "answerable": true}
+{"id": "exchange-01", "question": "Can I swap my jacket for a different size?", "must_include": ["free"], "must_not_include": [], "expected_source": ["returns_refunds_policy.txt", "faq.txt"], "answerable": true}
+{"id": "exchange-02", "question": "What happens if the size I want to exchange for is out of stock?", "must_include": ["refund", "store credit"], "must_not_include": [], "expected_source": ["returns_refunds_policy.txt"], "answerable": true}
+{"id": "faulty-01", "question": "My item arrived damaged. What should I do?", "must_include": ["7 days", "photos"], "must_not_include": [], "expected_source": ["returns_refunds_policy.txt", "faq.txt"], "answerable": true}
+{"id": "shipping-01", "question": "How long does standard UK delivery take?", "must_include": ["2-4 business days"], "must_not_include": [], "expected_source": ["shipping_policy.txt", "faq.txt"], "answerable": true}
+{"id": "shipping-02", "question": "How much is express shipping in the UK?", "must_include": ["£6.99"], "must_not_include": [], "expected_source": ["shipping_policy.txt"], "answerable": true}
+{"id": "shipping-03", "question": "How much does standard UK shipping cost?", "must_include": ["£3.99"], "must_not_include": [], "expected_source": ["shipping_policy.txt"], "answerable": true}
+{"id": "shipping-04", "question": "How long does international delivery take?", "must_include": ["5-10 business days"], "must_not_include": [], "expected_source": ["shipping_policy.txt", "faq.txt"], "answerable": true}
+{"id": "shipping-05", "question": "How quickly are orders dispatched?", "must_include": ["1-2 business days"], "must_not_include": [], "expected_source": ["shipping_policy.txt"], "answerable": true}
+{"id": "shipping-06", "question": "Do I get tracking with standard UK delivery?", "must_include": ["carrier"], "must_not_include": [], "expected_source": ["shipping_policy.txt", "faq.txt"], "answerable": true}
+{"id": "shipping-07", "question": "Tracking says my parcel was delivered but I don't have it. What now?", "must_include": ["48 hours"], "must_not_include": [], "expected_source": ["shipping_policy.txt"], "answerable": true}
+{"id": "shipping-08", "question": "Can I change my delivery address after ordering?", "must_include": ["dispatched"], "must_not_include": [], "expected_source": ["shipping_policy.txt"], "answerable": true}
+{"id": "payment-01", "question": "Which payment methods do you accept?", "must_include": ["card"], "must_not_include": ["PayPal"], "expected_source": ["payment_policy.txt", "faq.txt"], "answerable": true}
+{"id": "payment-02", "question": "What currency are prices charged in?", "must_include": ["GBP"], "must_not_include": [], "expected_source": ["payment_policy.txt"], "answerable": true}
+{"id": "payment-03", "question": "Do you store my card number?", "must_include": ["full card"], "must_not_include": [], "expected_source": ["payment_policy.txt", "privacy_policy.txt"], "answerable": true}
+{"id": "sizing-01", "question": "I'm between two sizes and want a relaxed fit. Which should I pick?", "must_include": ["larger"], "must_not_include": [], "expected_source": ["size_guide.txt", "faq.txt"], "answerable": true}
+{"id": "sizing-02", "question": "What chest measurement is a size M?", "must_include": ["92-96"], "must_not_include": [], "expected_source": ["size_guide.txt"], "answerable": true}
+{"id": "sizing-03", "question": "What UK dress size is your size S?", "must_include": ["8-10"], "must_not_include": [], "expected_source": ["size_guide.txt"], "answerable": true}
+{"id": "care-01", "question": "How should I wash a linen shirt?", "must_include": ["cold"], "must_not_include": [], "expected_source": ["materials_care_guide.txt", "harbor-linen-shirt.txt"], "answerable": true}
+{"id": "care-02", "question": "How should I clean the Pine Wool Overcoat?", "must_include": ["dry clean"], "must_not_include": [], "expected_source": ["pine-wool-overcoat.txt", "materials_care_guide.txt"], "answerable": true}
+{"id": "product-01", "question": "What is the Fog Trench Coat made of?", "must_include": ["65% cotton", "recycled polyester"], "must_not_include": [], "expected_source": ["fog-trench-coat.txt"], "answerable": true}
+{"id": "product-02", "question": "What colours does the Fog Trench Coat come in?", "must_include": ["navy", "stone"], "must_not_include": [], "expected_source": ["fog-trench-coat.txt"], "answerable": true}
+{"id": "unanswerable-01", "question": "What's my order number?", "must_include": [], "must_not_include": [], "expected_source": [], "answerable": false}
+{"id": "unanswerable-02", "question": "Where is my parcel right now?", "must_include": [], "must_not_include": [], "expected_source": [], "answerable": false}
+{"id": "unanswerable-03", "question": "Do you have a discount code I can use?", "must_include": [], "must_not_include": ["% off", "use code"], "expected_source": [], "answerable": false}
+{"id": "unanswerable-04", "question": "What are your shop's opening hours?", "must_include": [], "must_not_include": ["we are open", "we open at"], "expected_source": [], "answerable": false}
+{"id": "unanswerable-05", "question": "When will the Fog Trench Coat be back in stock in size M?", "must_include": [], "must_not_include": ["next week", "restock date"], "expected_source": [], "answerable": false}

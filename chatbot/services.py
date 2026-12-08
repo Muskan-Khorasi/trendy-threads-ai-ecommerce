@@ -235,7 +235,7 @@ def query_knowledge_base(question: str) -> dict:
                     },
                     "retrievalConfiguration": {
                         "vectorSearchConfiguration": {
-                            "numberOfResults": 5,
+                            "numberOfResults": settings.CHATBOT_KB_NUMBER_OF_RESULTS,
                         }
                     },
                 },

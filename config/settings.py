@@ -27,6 +27,7 @@ env = environ.Env(
     CHATBOT_RATE_LIMIT_MESSAGES=(int, 20),
     CHATBOT_RATE_LIMIT_IP_MESSAGES=(int, 60),
     CHATBOT_RATE_LIMIT_WINDOW_SECONDS=(int, 600),
+    CHATBOT_KB_NUMBER_OF_RESULTS=(int, 5),
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -159,6 +160,9 @@ BEDROCK_KNOWLEDGE_BASE_ID = env('BEDROCK_KNOWLEDGE_BASE_ID')
 # set, wins (use an inference profile ARN in regions without in-region Nova Micro).
 BEDROCK_TEXT_MODEL_ID = env('BEDROCK_TEXT_MODEL_ID')
 BEDROCK_MODEL_ARN = env('BEDROCK_MODEL_ARN')
+# How many knowledge base chunks the chatbot retrieves per question. Tune it
+# with `python manage.py eval_chatbot`.
+CHATBOT_KB_NUMBER_OF_RESULTS = env('CHATBOT_KB_NUMBER_OF_RESULTS')
 # Optional: S3 bucket where you uploaded policy .txt files. Not used by the app;
 # the Knowledge Base is configured in AWS to use that bucket. Kept for reference.
 S3_POLICY_BUCKET = env('S3_POLICY_BUCKET')
