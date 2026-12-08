@@ -1,8 +1,47 @@
+import logging
+
 from django.shortcuts import render, get_object_or_404, redirect
-from django.db.models import Q, Min, Max
+from django.db.models import Case, IntegerField, Max, Min, Q, QuerySet, Value, When
 from django.views.generic import ListView, DetailView
 from django.views.decorators.http import require_POST
+from .embeddings import SemanticSearchError, semantic_search
 from .models import Brand, Category, Product, ProductVariant
+
+logger = logging.getLogger(__name__)
+
+
+def keyword_search(qs: QuerySet, q: str) -> QuerySet:
+    # Fields searched: name, description, materials, care, brand, category, variant color/size/sku
+    def search_any_field(term):
+        size_choices = dict(ProductVariant.SIZES)
+        q_term = (
+            Q(name__icontains=term)
+            | Q(description__icontains=term)
+            | Q(material_summary__icontains=term)
+            | Q(care_summary__icontains=term)
+            | Q(brand__name__icontains=term)
+            | Q(category__name__icontains=term)
+            | Q(category__description__icontains=term)
+            | Q(variants__color__icontains=term)
+            | Q(variants__sku__icontains=term)
+        )
+        if term.upper() in size_choices:
+            q_term = q_term | Q(variants__size=term.upper())
+        return q_term
+
+    # Support both full phrase and keyword search: split into words and match any word in any field
+    tokens = [t for t in q.split() if t]
+    if not tokens:
+        pass
+    elif len(tokens) == 1:
+        qs = qs.filter(search_any_field(tokens[0])).distinct()
+    else:
+        # Product matches if it matches at least one keyword in at least one of the searched fields
+        combined = search_any_field(tokens[0])
+        for token in tokens[1:]:
+            combined = combined | search_any_field(token)
+        qs = qs.filter(combined).distinct()
+    return qs
 
 
 class ProductListView(ListView):
@@ -23,38 +62,19 @@ class ProductListView(ListView):
             qs = qs.filter(brand_id=brand_id)
         
         q = self.request.GET.get('q', '').strip()
-        if q:
-            # Fields searched: name, description, materials, care, brand, category, variant color/size/sku
-            def search_any_field(term):
-                size_choices = dict(ProductVariant.SIZES)
-                q_term = (
-                    Q(name__icontains=term)
-                    | Q(description__icontains=term)
-                    | Q(material_summary__icontains=term)
-                    | Q(care_summary__icontains=term)
-                    | Q(brand__name__icontains=term)
-                    | Q(category__name__icontains=term)
-                    | Q(category__description__icontains=term)
-                    | Q(variants__color__icontains=term)
-                    | Q(variants__sku__icontains=term)
-                )
-                if term.upper() in size_choices:
-                    q_term = q_term | Q(variants__size=term.upper())
-                return q_term
+        self.smart_mode = self.request.GET.get('mode') == 'smart'
+        self.smart_search_failed = False
+        semantic_ids = None
+        if q and self.smart_mode:
+            try:
+                semantic_ids = [p.id for p in semantic_search(q)]
+                qs = qs.filter(id__in=semantic_ids)
+            except SemanticSearchError as exc:
+                logger.warning("Smart search failed, using keyword search instead: %s", exc)
+                self.smart_search_failed = True
+        if q and semantic_ids is None:
+            qs = keyword_search(qs, q)
 
-            # Support both full phrase and keyword search: split into words and match any word in any field
-            tokens = [t for t in q.split() if t]
-            if not tokens:
-                pass
-            elif len(tokens) == 1:
-                qs = qs.filter(search_any_field(tokens[0])).distinct()
-            else:
-                # Product matches if it matches at least one keyword in at least one of the searched fields
-                combined = search_any_field(tokens[0])
-                for token in tokens[1:]:
-                    combined = combined | search_any_field(token)
-                qs = qs.filter(combined).distinct()
-        
         min_price = self.request.GET.get('min_price')
         max_price = self.request.GET.get('max_price')
         if min_price is not None and min_price != '':
@@ -77,7 +97,12 @@ class ProductListView(ListView):
         color = self.request.GET.get('color')
         if color:
             qs = qs.filter(variants__color__iexact=color).distinct()
-        
+
+        if semantic_ids:
+            # Keep the best semantic match first; filters above only narrow the list.
+            rank = Case(*[When(id=pid, then=Value(pos)) for pos, pid in enumerate(semantic_ids)], output_field=IntegerField())
+            qs = qs.annotate(search_rank=rank).order_by('search_rank')
+
         return qs
 
     def get_context_data(self, **kwargs):
@@ -87,6 +112,8 @@ class ProductListView(ListView):
         context['current_category'] = self.kwargs.get('category_slug')
         context['selected_brand'] = self.request.GET.get('brand')
         context['search_query'] = self.request.GET.get('q', '')
+        context['smart_mode'] = self.smart_mode
+        context['smart_search_failed'] = self.smart_search_failed
         context['filter_size'] = self.request.GET.get('size', '')
         context['filter_color'] = self.request.GET.get('color', '')
         context['filter_min_price'] = self.request.GET.get('min_price', '')

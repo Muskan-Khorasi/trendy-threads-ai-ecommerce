@@ -140,6 +140,19 @@ class ProductVariant(models.Model):
         return self.stock_qty > 0
 
 
+class ProductEmbedding(models.Model):
+    # A JSON list is enough for a small catalogue; a vector database (pgvector,
+    # OpenSearch) would be the next step at larger scale.
+    product = models.OneToOneField(Product, on_delete=models.CASCADE, related_name='embedding')
+    vector = models.JSONField()
+    text_hash = models.CharField(max_length=64)  # sha256 of the text that was embedded
+    model_id = models.CharField(max_length=100)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Embedding for {self.product.name}"
+
+
 class ProductImage(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
     variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, null=True, blank=True, related_name='images')
