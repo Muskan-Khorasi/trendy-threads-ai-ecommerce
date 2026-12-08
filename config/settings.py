@@ -20,6 +20,7 @@ env = environ.Env(
     AWS_REGION=(str, 'us-east-1'),
     BEDROCK_KNOWLEDGE_BASE_ID=(str, ''),
     BEDROCK_MODEL_ARN=(str, ''),
+    BEDROCK_TEXT_MODEL_ID=(str, 'amazon.nova-micro-v1:0'),
     BEDROCK_EMBEDDING_MODEL_ID=(str, 'amazon.titan-embed-text-v2:0'),
     SEMANTIC_SEARCH_MIN_SCORE=(float, 0.25),
     S3_POLICY_BUCKET=(str, ''),
@@ -154,7 +155,9 @@ AWS_ACCESS_KEY_ID = env('AWS_ACCESS_KEY_ID')
 AWS_SECRET_ACCESS_KEY = env('AWS_SECRET_ACCESS_KEY')
 AWS_REGION = env('AWS_REGION')
 BEDROCK_KNOWLEDGE_BASE_ID = env('BEDROCK_KNOWLEDGE_BASE_ID')
-# Optional: override the model used for RAG generation (default: Claude 3 Haiku)
+# Model for RAG generation: Amazon Nova Micro by default. BEDROCK_MODEL_ARN, if
+# set, wins (use an inference profile ARN in regions without in-region Nova Micro).
+BEDROCK_TEXT_MODEL_ID = env('BEDROCK_TEXT_MODEL_ID')
 BEDROCK_MODEL_ARN = env('BEDROCK_MODEL_ARN')
 # Optional: S3 bucket where you uploaded policy .txt files. Not used by the app;
 # the Knowledge Base is configured in AWS to use that bucket. Kept for reference.

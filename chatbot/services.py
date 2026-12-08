@@ -214,9 +214,12 @@ def query_knowledge_base(question: str) -> dict:
     try:
         client = get_bedrock_agent_client()
         region = settings.AWS_REGION
+        # The foundation-model ARN only works where the model runs in-region
+        # (Nova Micro: us-east-1); other regions set BEDROCK_MODEL_ARN to an
+        # inference profile ARN.
         model_arn = (
             settings.BEDROCK_MODEL_ARN
-            or f"arn:aws:bedrock:{region}::foundation-model/anthropic.claude-3-haiku-20240307-v1:0"
+            or f"arn:aws:bedrock:{region}::foundation-model/{settings.BEDROCK_TEXT_MODEL_ID}"
         )
         response = client.retrieve_and_generate(
             input={"text": question},

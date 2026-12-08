@@ -201,6 +201,34 @@ class QueryKnowledgeBaseTests(TestCase):
         self.assertEqual(kb_config["knowledgeBaseId"], "TESTKB123")
         self.assertEqual(kb_config["modelArn"], FAKE_BEDROCK_SETTINGS["BEDROCK_MODEL_ARN"])
 
+    @override_settings(BEDROCK_MODEL_ARN="", AWS_REGION="us-east-1")
+    def test_default_model_is_nova_micro(self, mock_get_client):
+        client = self._fake_client(mock_get_client, {"output": {"text": "Yes."}, "citations": []})
+
+        services.query_knowledge_base("Do you ship to Canada?")
+
+        kwargs = client.retrieve_and_generate.call_args.kwargs
+        kb_config = kwargs["retrieveAndGenerateConfiguration"]["knowledgeBaseConfiguration"]
+        self.assertEqual(
+            kb_config["modelArn"],
+            "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0",
+        )
+
+    @override_settings(
+        BEDROCK_MODEL_ARN="arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.amazon.nova-micro-v1:0"
+    )
+    def test_model_arn_setting_overrides_default(self, mock_get_client):
+        client = self._fake_client(mock_get_client, {"output": {"text": "Yes."}, "citations": []})
+
+        services.query_knowledge_base("Do you ship to Canada?")
+
+        kwargs = client.retrieve_and_generate.call_args.kwargs
+        kb_config = kwargs["retrieveAndGenerateConfiguration"]["knowledgeBaseConfiguration"]
+        self.assertEqual(
+            kb_config["modelArn"],
+            "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.amazon.nova-micro-v1:0",
+        )
+
     def test_empty_answer_returns_no_info_reply(self, mock_get_client):
         self._fake_client(mock_get_client, {"output": {"text": "   "}, "citations": []})
 
