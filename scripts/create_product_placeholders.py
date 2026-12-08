@@ -1,5 +1,6 @@
 """
-Create placeholder product images so /static/images/products/*.jpg exist.
+Create placeholder images for any product photo missing from /static/images/products/.
+Real photos are included in the repo; existing files are never overwritten.
 Run from project root: python scripts/create_product_placeholders.py
 Uses data/seed_data/product_images_placeholder.csv for filenames and alt_text.
 """
@@ -35,6 +36,7 @@ def main():
         reader = csv.DictReader(f)
         rows = list(reader)
 
+    created = skipped = 0
     for row in rows:
         # image_url is e.g. /static/images/products/riverside-cotton-tee_1.jpg
         url = row.get("image_url", "").strip()
@@ -45,6 +47,10 @@ def main():
             continue
         alt = (row.get("alt_text") or "Product image").strip()
         filepath = OUT_DIR / filename
+        # Keep real product photos; only fill gaps.
+        if filepath.exists():
+            skipped += 1
+            continue
 
         img = Image.new("RGB", (W, H), BG)
         draw = ImageDraw.Draw(img)
@@ -71,9 +77,10 @@ def main():
         draw.text((tx, ty), label, fill=TEXT_COLOR, font=font)
 
         img.save(filepath, "JPEG", quality=85)
+        created += 1
         print(f"  {filename}")
 
-    print(f"Created {len(rows)} placeholder images in {OUT_DIR}")
+    print(f"Created {created} placeholder image(s), skipped {skipped} existing in {OUT_DIR}")
 
 
 if __name__ == "__main__":

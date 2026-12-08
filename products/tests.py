@@ -212,3 +212,44 @@ class BuildEmbeddingsCommandTests(TestCase):
     def test_bedrock_failure_stops_with_clear_error(self, _embed):
         with self.assertRaisesMessage(CommandError, "no access"):
             self.run_command()
+
+
+def load_placeholder_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "create_product_placeholders.py"
+    spec = importlib.util.spec_from_file_location("create_product_placeholders", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PlaceholderScriptTests(TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp)
+        self.csv_path = self.tmp / "images.csv"
+        self.csv_path.write_text(
+            "image_id,product_id,variant_id,image_url,alt_text,sort_order\n"
+            "1,101,,/static/images/products/real-photo_1.jpg,Real Photo image 1,1\n"
+            "2,101,,/static/images/products/missing-photo_1.jpg,Missing Photo image 1,2\n",
+            encoding="utf-8",
+        )
+        self.out_dir = self.tmp / "products"
+        self.out_dir.mkdir()
+        self.real_photo = self.out_dir / "real-photo_1.jpg"
+        self.real_photo.write_bytes(b"real photo bytes")
+
+    def test_existing_images_are_kept_and_only_missing_ones_created(self):
+        script = load_placeholder_script()
+        with patch.object(script, "SEED_CSV", self.csv_path), patch.object(script, "OUT_DIR", self.out_dir), \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            script.main()
+
+        self.assertEqual(self.real_photo.read_bytes(), b"real photo bytes")
+        self.assertTrue((self.out_dir / "missing-photo_1.jpg").exists())
+        self.assertIn("Created 1 placeholder image(s), skipped 1 existing", out.getvalue())

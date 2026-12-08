@@ -106,7 +106,7 @@ After import, you should have:
 
 ## Notes
 
-- Image URLs point to `/static/images/products/`. After importing, create placeholder images by running from project root: `python scripts/create_product_placeholders.py` (requires Pillow). Or add your own product photos with the same filenames.
+- Image URLs point to `/static/images/products/`. Real product photos for every product are included in the repo, so no extra step is needed after importing. If any image is missing (for example after adding a new product to the CSV), run `python scripts/create_product_placeholders.py` from the project root (requires Pillow). It only creates placeholders for missing files and never overwrites existing photos.
 - Variant prices can differ by size (e.g., L and XL may cost more than S)
 - Stock quantities are realistic sample data
 - All data is designed for a fashion ecommerce site
