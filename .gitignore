@@ -33,3 +33,6 @@ Thumbs.db
 # Coverage data
 .coverage
 htmlcov/
+
+# Chatbot eval reports (commit chosen ones with git add -f)
+data/eval/results/

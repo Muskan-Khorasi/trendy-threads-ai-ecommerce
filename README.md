@@ -210,10 +210,32 @@ Copy the `whsec_...` signing secret from the Stripe CLI output into `.env` as `S
 | Feature | Action | Resource |
 |---|---|---|
 | Smart search (embeddings) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.titan-embed-text-v2:0` |
+| Chatbot eval judge (`eval_chatbot --judge`) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.nova-micro-v1:0` (if you use the `us.amazon.nova-micro-v1:0` inference profile, also its ARN `arn:aws:bedrock:<region>:<account-id>:inference-profile/us.amazon.nova-micro-v1:0`) |
 
 ## How semantic search works
 
 Each product's name, brand, category, description, materials, care notes, colours and sizes are joined into a short text and turned into a 512-number vector with Amazon Titan Text Embeddings V2. `build_embeddings` stores these vectors in the `ProductEmbedding` table. When a shopper ticks **Smart search**, the query is embedded the same way (cached for 24 hours), compared with every product vector by cosine similarity, and products above `SEMANTIC_SEARCH_MIN_SCORE` are shown best match first. The usual size, colour, brand, price and category filters still apply on top. If Bedrock is unavailable or no embeddings exist yet, the shop logs a warning and falls back to keyword search with a short notice. With a small catalogue a JSON field and a plain loop are enough; at larger scale the next step would be a vector index such as pgvector or Amazon OpenSearch.
+
+## Chatbot evaluation
+
+`data/eval/chatbot_eval.jsonl` holds 30 questions written from the knowledge base files: 25 the policy docs can answer and 5 they can't (such as "What's my order number?"). Each answerable question lists short phrases the answer must contain and the file it should cite.
+
+```bash
+python manage.py eval_chatbot --label baseline
+python manage.py eval_chatbot --label baseline --judge   # also let Nova Micro grade each answer
+```
+
+Each answer is scored on:
+
+- **facts**: every required phrase is in the answer (case and dash style ignored) and no forbidden phrase is
+- **source**: the expected file is among the cited sources
+- **refusal** (unanswerable questions): the reply points to the support team and doesn't make up an answer
+
+The command prints a table and totals and saves a JSON report to `data/eval/results/<date>-<label>.json`, including the model, `CHATBOT_KB_NUMBER_OF_RESULTS` and a hash of the prompt, so runs can be compared. Change one thing at a time and rerun.
+
+| Change | Facts | Source | Refusal |
+|---|---|---|---|
+| Baseline (Nova Micro, 5 results) | – | – | – |
 
 ## Admin Interface
 
