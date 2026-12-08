@@ -19,6 +19,7 @@ A complete Django-based fashion ecommerce site with Stripe payments and AWS Bedr
 - **Shopping Cart**: Session-based cart with variant selection
 - **Stripe Payments**: Checkout via Stripe Checkout (redirect to Stripe’s page for card, Apple Pay, Google Pay; orders via webhook)
 - **AWS Bedrock RAG Chatbot**: Support chatbot using AWS Bedrock Knowledge Base
+- **Smart search**: Search the shop by meaning (Amazon Titan embeddings), with keyword search as the fallback
 - **Modern UI**: Clean, responsive design optimized for fashion ecommerce
 
 ## Code Organization Map
@@ -83,7 +84,12 @@ python manage.py createsuperuser
 
 # Import product data from CSV files
 python manage.py import_ecommerce_data
+
+# Optional: build embeddings for smart search (needs AWS, see below)
+python manage.py build_embeddings
 ```
+
+`build_embeddings` only re-embeds products whose text or embedding model changed. Use `--force` to re-embed everything.
 
 The import command looks for CSV files in `data/seed_data/` (within the project) by default. The seed data is included in the project for easy setup.
 
@@ -197,6 +203,17 @@ Copy the `whsec_...` signing secret from the Stripe CLI output into `.env` as `S
    - Sync and wait until Ready
 4. Copy Knowledge Base ID to `BEDROCK_KNOWLEDGE_BASE_ID` in `.env`
 5. Add AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`) to `.env`
+6. For smart search, enable access to **Amazon Titan Text Embeddings V2** in the Bedrock console, then run `python manage.py build_embeddings`
+
+### IAM permissions
+
+| Feature | Action | Resource |
+|---|---|---|
+| Smart search (embeddings) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.titan-embed-text-v2:0` |
+
+## How semantic search works
+
+Each product's name, brand, category, description, materials, care notes, colours and sizes are joined into a short text and turned into a 512-number vector with Amazon Titan Text Embeddings V2. `build_embeddings` stores these vectors in the `ProductEmbedding` table. When a shopper ticks **Smart search**, the query is embedded the same way (cached for 24 hours), compared with every product vector by cosine similarity, and products above `SEMANTIC_SEARCH_MIN_SCORE` are shown best match first. The usual size, colour, brand, price and category filters still apply on top. If Bedrock is unavailable or no embeddings exist yet, the shop logs a warning and falls back to keyword search with a short notice. With a small catalogue a JSON field and a plain loop are enough; at larger scale the next step would be a vector index such as pgvector or Amazon OpenSearch.
 
 ## Admin Interface
 

@@ -11,7 +11,7 @@
       <div class="filter-block">
         <div class="filter-block-title">Size</div>
         <div class="size-pills">
-          <a href="{% if current_category %}{% url 'products:product_list_by_category' category_slug=current_category %}{% else %}{% url 'products:product_list' %}{% endif %}?{% if search_query %}q={{ search_query|urlencode }}&{% endif %}{% if selected_brand %}brand={{ selected_brand }}&{% endif %}{% if filter_color %}color={{ filter_color|urlencode }}&{% endif %}{% if filter_min_price %}min_price={{ filter_min_price }}&{% endif %}{% if filter_max_price %}max_price={{ filter_max_price }}&{% endif %}" class="{% if not filter_size %}active{% endif %}">All</a>
+          <a href="{% if current_category %}{% url 'products:product_list_by_category' category_slug=current_category %}{% else %}{% url 'products:product_list' %}{% endif %}?{% if search_query %}q={{ search_query|urlencode }}&{% endif %}{% if smart_mode %}mode=smart&{% endif %}{% if selected_brand %}brand={{ selected_brand }}&{% endif %}{% if filter_color %}color={{ filter_color|urlencode }}&{% endif %}{% if filter_min_price %}min_price={{ filter_min_price }}&{% endif %}{% if filter_max_price %}max_price={{ filter_max_price }}&{% endif %}" class="{% if not filter_size %}active{% endif %}">All</a>
           <button type="submit" name="size" value="XS" class="{% if filter_size == 'XS' %}active{% endif %}">XS</button>
           <button type="submit" name="size" value="S" class="{% if filter_size == 'S' %}active{% endif %}">S</button>
           <button type="submit" name="size" value="M" class="{% if filter_size == 'M' %}active{% endif %}">M</button>
@@ -24,9 +24,9 @@
       <div class="filter-block">
         <div class="filter-block-title">Category</div>
         <nav class="d-flex flex-column gap-1">
-          <a href="{% url 'products:product_list' %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% endif %}" class="{% if not current_category %}fw-semibold{% endif %}" style="color: inherit; text-decoration: none; font-size: 0.9rem;">All</a>
+          <a href="{% url 'products:product_list' %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% if smart_mode %}&mode=smart{% endif %}{% endif %}" class="{% if not current_category %}fw-semibold{% endif %}" style="color: inherit; text-decoration: none; font-size: 0.9rem;">All</a>
           {% for cat in categories %}
-          <a href="{% url 'products:product_list_by_category' category_slug=cat.slug %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% endif %}" class="{% if current_category == cat.slug %}fw-semibold{% endif %}" style="color: inherit; text-decoration: none; font-size: 0.9rem;">{{ cat.name }}</a>
+          <a href="{% url 'products:product_list_by_category' category_slug=cat.slug %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% if smart_mode %}&mode=smart{% endif %}{% endif %}" class="{% if current_category == cat.slug %}fw-semibold{% endif %}" style="color: inherit; text-decoration: none; font-size: 0.9rem;">{{ cat.name }}</a>
           {% endfor %}
         </nav>
       </div>
@@ -80,13 +80,21 @@
           <input type="search" name="q" value="{{ search_query }}" placeholder="Search" aria-label="Search">
           <button type="submit" class="btn">Search</button>
         </div>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" name="mode" value="smart" id="smart-search" {% if smart_mode %}checked{% endif %}>
+          <label class="form-check-label small" for="smart-search" title="Finds products by meaning, e.g. &quot;something warm for a rainy commute&quot;">Smart search</label>
+        </div>
         <nav class="filter-pills">
-          <a href="{% url 'products:product_list' %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% endif %}" class="btn btn-sm {% if not current_category %}btn{% else %}btn-outline{% endif %}">All</a>
+          <a href="{% url 'products:product_list' %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% if smart_mode %}&mode=smart{% endif %}{% endif %}" class="btn btn-sm {% if not current_category %}btn{% else %}btn-outline{% endif %}">All</a>
           {% for cat in categories %}
-          <a href="{% url 'products:product_list_by_category' category_slug=cat.slug %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% endif %}" class="btn btn-sm {% if current_category == cat.slug %}btn{% else %}btn-outline{% endif %}">{{ cat.name }}</a>
+          <a href="{% url 'products:product_list_by_category' category_slug=cat.slug %}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% if smart_mode %}&mode=smart{% endif %}{% endif %}" class="btn btn-sm {% if current_category == cat.slug %}btn{% else %}btn-outline{% endif %}">{{ cat.name }}</a>
           {% endfor %}
         </nav>
       </div>
+
+      {% if smart_search_failed %}
+      <p class="small text-muted mb-3" role="status">Smart search isn't available right now, so these are keyword results.</p>
+      {% endif %}
 
       <div class="row g-4 product-grid-reveal">
         {% for product in products %}
@@ -125,9 +133,9 @@
 
       {% if is_paginated %}
       <nav class="d-flex justify-content-center align-items-center gap-2 mt-4 pt-3" aria-label="Product pagination">
-        {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}{% if search_query %}&q={{ search_query|urlencode }}{% endif %}{% if selected_brand %}&brand={{ selected_brand }}{% endif %}{% if filter_size %}&size={{ filter_size }}{% endif %}{% if filter_color %}&color={{ filter_color|urlencode }}{% endif %}{% if filter_min_price %}&min_price={{ filter_min_price }}{% endif %}{% if filter_max_price %}&max_price={{ filter_max_price }}{% endif %}" class="btn btn-outline btn-sm">Previous</a>{% endif %}
+        {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}{% if search_query %}&q={{ search_query|urlencode }}{% endif %}{% if smart_mode %}&mode=smart{% endif %}{% if selected_brand %}&brand={{ selected_brand }}{% endif %}{% if filter_size %}&size={{ filter_size }}{% endif %}{% if filter_color %}&color={{ filter_color|urlencode }}{% endif %}{% if filter_min_price %}&min_price={{ filter_min_price }}{% endif %}{% if filter_max_price %}&max_price={{ filter_max_price }}{% endif %}" class="btn btn-outline btn-sm">Previous</a>{% endif %}
         <span class="small text-muted">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
-        {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}{% if search_query %}&q={{ search_query|urlencode }}{% endif %}{% if selected_brand %}&brand={{ selected_brand }}{% endif %}{% if filter_size %}&size={{ filter_size }}{% endif %}{% if filter_color %}&color={{ filter_color|urlencode }}{% endif %}{% if filter_min_price %}&min_price={{ filter_min_price }}{% endif %}{% if filter_max_price %}&max_price={{ filter_max_price }}{% endif %}" class="btn btn-outline btn-sm">Next</a>{% endif %}
+        {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}{% if search_query %}&q={{ search_query|urlencode }}{% endif %}{% if smart_mode %}&mode=smart{% endif %}{% if selected_brand %}&brand={{ selected_brand }}{% endif %}{% if filter_size %}&size={{ filter_size }}{% endif %}{% if filter_color %}&color={{ filter_color|urlencode }}{% endif %}{% if filter_min_price %}&min_price={{ filter_min_price }}{% endif %}{% if filter_max_price %}&max_price={{ filter_max_price }}{% endif %}" class="btn btn-outline btn-sm">Next</a>{% endif %}
       </nav>
       {% endif %}
     </div>

@@ -20,6 +20,8 @@ env = environ.Env(
     AWS_REGION=(str, 'us-east-1'),
     BEDROCK_KNOWLEDGE_BASE_ID=(str, ''),
     BEDROCK_MODEL_ARN=(str, ''),
+    BEDROCK_EMBEDDING_MODEL_ID=(str, 'amazon.titan-embed-text-v2:0'),
+    SEMANTIC_SEARCH_MIN_SCORE=(float, 0.25),
     S3_POLICY_BUCKET=(str, ''),
     CHATBOT_RATE_LIMIT_MESSAGES=(int, 20),
     CHATBOT_RATE_LIMIT_IP_MESSAGES=(int, 60),
@@ -157,6 +159,11 @@ BEDROCK_MODEL_ARN = env('BEDROCK_MODEL_ARN')
 # Optional: S3 bucket where you uploaded policy .txt files. Not used by the app;
 # the Knowledge Base is configured in AWS to use that bucket. Kept for reference.
 S3_POLICY_BUCKET = env('S3_POLICY_BUCKET')
+
+# Semantic product search (Titan Text Embeddings V2). Products scoring below the
+# minimum are left out; tune it by trying real queries.
+BEDROCK_EMBEDDING_MODEL_ID = env('BEDROCK_EMBEDDING_MODEL_ID')
+SEMANTIC_SEARCH_MIN_SCORE = env('SEMANTIC_SEARCH_MIN_SCORE')
 
 # Chatbot rate limits (each message costs a Bedrock call). The IP limit is higher
 # because several people can share one IP address.
