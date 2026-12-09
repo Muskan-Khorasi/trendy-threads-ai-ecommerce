@@ -195,7 +195,7 @@ Copy the `whsec_...` signing secret from the Stripe CLI output into `.env` as `S
 
 ## AWS Bedrock RAG Chatbot Setup
 
-1. Create IAM user with `AmazonBedrockFullAccess` and `AmazonS3FullAccess`
+1. Create an IAM user for the app and attach the least-privilege policy from [IAM permissions](#iam-permissions) below (not `AmazonBedrockFullAccess` or `AmazonS3FullAccess`)
 2. Create S3 bucket and upload knowledge base files from `Database/academic_ecommerce_rag_pack_txt/knowledge_base/`
 3. Create Bedrock Knowledge Base:
    - Data source: Your S3 bucket
@@ -207,8 +207,55 @@ Copy the `whsec_...` signing secret from the Stripe CLI output into `.env` as `S
 
 ### IAM permissions
 
+The app's IAM user only needs the actions below. Replace `<region>`, `<account-id>`, `<kb-id>` and `<bucket>` with your own values.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ChatbotRetrieveAndGenerate",
+      "Effect": "Allow",
+      "Action": "bedrock:RetrieveAndGenerate",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ChatbotKnowledgeBase",
+      "Effect": "Allow",
+      "Action": "bedrock:Retrieve",
+      "Resource": "arn:aws:bedrock:<region>:<account-id>:knowledge-base/<kb-id>"
+    },
+    {
+      "Sid": "InvokeModels",
+      "Effect": "Allow",
+      "Action": "bedrock:InvokeModel",
+      "Resource": [
+        "arn:aws:bedrock:<region>::foundation-model/amazon.nova-micro-v1:0",
+        "arn:aws:bedrock:<region>::foundation-model/amazon.titan-embed-text-v2:0"
+      ]
+    },
+    {
+      "Sid": "UploadKnowledgeBaseFiles",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::<bucket>/knowledge_base/*"
+    }
+  ]
+}
+```
+
+Notes:
+
+- `bedrock:RetrieveAndGenerate` does not support resource-level permissions, so it must use `"*"`. Access to your data is still limited by `bedrock:Retrieve` on the one knowledge base.
+- `bedrock:InvokeModel` also covers the Converse API (there is no separate `bedrock:Converse` action).
+- If `BEDROCK_MODEL_ARN` or `BEDROCK_TEXT_MODEL_ID` points to a cross-region inference profile (for example `us.amazon.nova-micro-v1:0`), also allow `arn:aws:bedrock:<region>:<account-id>:inference-profile/us.amazon.nova-micro-v1:0` and the Nova Micro foundation-model ARN in every region the profile routes to.
+- The `UploadKnowledgeBaseFiles` statement is only for `scripts/upload_knowledge_base_to_s3.py`. Remove it once the files are uploaded. The app never reads S3 at runtime.
+- Creating the S3 bucket and the knowledge base is a one-off console job for an admin account, not for this user.
+
 | Feature | Action | Resource |
 |---|---|---|
+| Chatbot (RAG) | `bedrock:RetrieveAndGenerate`, `bedrock:Retrieve`, `bedrock:InvokeModel` | `*` (RetrieveAndGenerate has no resource type), `arn:aws:bedrock:<region>:<account-id>:knowledge-base/<kb-id>`, `arn:aws:bedrock:<region>::foundation-model/amazon.nova-micro-v1:0` |
+| Knowledge base upload script | `s3:PutObject` | `arn:aws:s3:::<bucket>/knowledge_base/*` |
 | Smart search (embeddings) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.titan-embed-text-v2:0` |
 | Admin description drafts (Converse API) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.nova-micro-v1:0` (plus the inference profile ARN if `BEDROCK_TEXT_MODEL_ID` is set to `us.amazon.nova-micro-v1:0`) |
 | Chatbot eval judge (`eval_chatbot --judge`) | `bedrock:InvokeModel` | `arn:aws:bedrock:<region>::foundation-model/amazon.nova-micro-v1:0` (if you use the `us.amazon.nova-micro-v1:0` inference profile, also its ARN `arn:aws:bedrock:<region>:<account-id>:inference-profile/us.amazon.nova-micro-v1:0`) |
